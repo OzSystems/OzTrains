@@ -1,0 +1,33 @@
+# Unreal build output and caches (any depth, so plugins are covered too)
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+
+# Generated project files
+*.sln
+*.suo
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+*.xcworkspace
+*.xcodeproj
+.vs/
+.vscode/
+.idea/
+
+# Raw data downloads: large and re-fetchable. See Data/SOURCES.md
+/Data/Raw/**
+!/Data/Raw/README.md
+
+# Python (Tools/pipeline)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
