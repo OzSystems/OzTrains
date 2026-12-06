@@ -59,10 +59,21 @@ public:
 	 * Set before BeginPlay.
 	 */
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Cab")
-	FVector DriverEyeMetres = FVector(20.15, 0.0, 2.3);
+	FVector DriverEyeMetres = FVector(20.15, 0.0, 1.65);
 
-	/** Seat 0 is the driver's; seat 1 is beside and behind it, for a second player. */
+	/** Seat 0 is the driver's; seat 1 is beside it, for a second player. */
 	static constexpr int32 NumSeats = 2;
+
+	/** Cab doors: 0 at the front cab, 1 at the rear. */
+	static constexpr int32 NumCabDoors = 2;
+
+	/** The cab door within MaxDistance (cm) of WorldLocation, or INDEX_NONE. Only doors the model has count. */
+	int32 FindCabDoorNear(const FVector& WorldLocation, double MaxDistance) const;
+
+	bool IsCabDoorOpen(int32 Door) const { return (CabDoorsOpen & (1 << Door)) != 0; }
+
+	/** Host only. */
+	void ToggleCabDoor(int32 Door);
 
 	/** Where a seated player's eyes are, relative to this actor. */
 	FTransform GetSeatEyeTransform(int32 Seat) const;
@@ -70,8 +81,12 @@ public:
 	/** Where a player joining the game is put, relative to this actor: in the saloon, behind the cab. */
 	FVector GetBoardingLocation() const;
 
-	/** The free seat whose eye position is nearest WorldLocation, within MaxDistance (cm); else INDEX_NONE. */
-	int32 FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance) const;
+	/**
+	 * The free seat whose eye position is nearest WorldLocation, within
+	 * MaxDistance (cm) and in plain view of it (not through a wall); else
+	 * INDEX_NONE. Ignore is left out of the view check.
+	 */
+	int32 FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance, const AActor* Ignore = nullptr) const;
 
 	/** Host only. Puts Pawn in Seat if it is free. */
 	bool TrySit(APawn* Pawn, int32 Seat);
@@ -111,8 +126,8 @@ private:
 	/** Sets up the Body component and door leaves from Model, or the placeholder box if there is none. */
 	void ApplyModel();
 
-	/** Moves the door leaves to match how far open each side's doors are. */
-	void UpdateDoors();
+	/** Moves the door leaves: passenger doors from the sim, cab doors towards their replicated state. */
+	void UpdateDoors(float DeltaSeconds);
 
 	UFUNCTION()
 	void OnRep_VehicleState();
@@ -124,9 +139,17 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> DoorLeaves;
 
-	/** For each of DoorLeaves: how it opens, and which side of the vehicle it is on. */
+	/** For each of DoorLeaves: how it opens, which side of the vehicle it is on, and for cab doors which cab. */
 	TArray<FOzRailDoorLeafModel> DoorLeafModels;
 	TArray<ERailSide> DoorLeafSides;
+	TArray<int32> DoorLeafCab;
+
+	/** Bit per cab door: open. Replicated; each machine swings the door itself. */
+	UPROPERTY(Replicated)
+	uint8 CabDoorsOpen = 0;
+
+	/** How far each cab door has swung, 0 to 1, here. */
+	float CabDoorSwing[NumCabDoors] = { 0.0f, 0.0f };
 
 	UPROPERTY(ReplicatedUsing = OnRep_VehicleState)
 	FOzRailVehicleNetState VehicleState;

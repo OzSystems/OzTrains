@@ -17,6 +17,9 @@ namespace
 	/** How close the player's eyes must be to a seat's eye position to sit in it, in cm. */
 	constexpr double SeatReach = 200.0;
 
+	/** How close the player's eyes must be to the middle of a cab door to work it, in cm. */
+	constexpr double CabDoorReach = 160.0;
+
 	/** On standing up, the player steps this far back from the seat, in metres. */
 	constexpr double StandUpStepBack = 0.8;
 
@@ -67,7 +70,21 @@ bool AOzTrainsCharacter::IsDriving() const
 
 int32 AOzTrainsCharacter::GetSeatInReach() const
 {
-	return Seat == INDEX_NONE && Train.IsValid() ? Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach) : INDEX_NONE;
+	return Seat == INDEX_NONE && Train.IsValid() ? Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach, this) : INDEX_NONE;
+}
+
+int32 AOzTrainsCharacter::GetCabDoorInReach() const
+{
+	return Seat == INDEX_NONE && Train.IsValid() ? Train->FindCabDoorNear(Camera->GetComponentLocation(), CabDoorReach) : INDEX_NONE;
+}
+
+void AOzTrainsCharacter::ServerToggleCabDoor_Implementation(int32 Door)
+{
+	// Checked here too: only someone standing at the door can work it.
+	if (Train.IsValid() && GetCabDoorInReach() == Door)
+	{
+		Train->ToggleCabDoor(Door);
+	}
 }
 
 void AOzTrainsCharacter::Tick(float DeltaSeconds)
@@ -94,6 +111,12 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 	if (Seat == INDEX_NONE)
 	{
 		ReadWalkingInput(PlayerController);
+
+		const int32 Door = GetCabDoorInReach();
+		if (Door != INDEX_NONE && PlayerController->WasInputKeyJustPressed(EKeys::E))
+		{
+			ServerToggleCabDoor(Door);
+		}
 	}
 	else
 	{
@@ -159,7 +182,7 @@ void AOzTrainsCharacter::ServerToggleSeat_Implementation()
 	}
 	else
 	{
-		const int32 Wanted = Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach);
+		const int32 Wanted = Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach, this);
 		if (Wanted != INDEX_NONE && Train->TrySit(this, Wanted))
 		{
 			Seat = Wanted;

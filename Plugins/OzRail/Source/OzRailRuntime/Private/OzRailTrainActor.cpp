@@ -2,6 +2,7 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
+#include "CollisionQueryParams.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -22,8 +23,11 @@ namespace
 	// Rail top above the track centreline, matching AOzRailTestTrack.
 	constexpr double RailTop = 0.3;
 
-	// The second seat, relative to the driver's eye: behind and to the right.
-	const FVector SecondSeatFromDriver(-0.9, -0.7, -0.1);
+	// The second seat, relative to the driver's eye: beside it, to the right.
+	const FVector SecondSeatFromDriver(0.0, -0.6, 0.0);
+
+	// Seconds for a cab door to swing fully open or shut.
+	constexpr float CabDoorSwingSeconds = 1.2f;
 
 	// Where joining players appear: back from the driver's eye, above the floor.
 	constexpr double BoardingSetBack = 4.0;
@@ -61,6 +65,7 @@ void AOzRailTrainActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 
 	DOREPLIFETIME(AOzRailTrainActor, VehicleState);
 	DOREPLIFETIME(AOzRailTrainActor, SeatOccupants);
+	DOREPLIFETIME(AOzRailTrainActor, CabDoorsOpen);
 	DOREPLIFETIME_CONDITION(AOzRailTrainActor, DriverEyeMetres, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AOzRailTrainActor, Model, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AOzRailTrainActor, bReverseBodyMesh, COND_InitialOnly);
@@ -134,7 +139,7 @@ int32 AOzRailTrainActor::GetSeatOf(const APawn* Pawn) const
 	return INDEX_NONE;
 }
 
-int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance) const
+int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance, const AActor* Ignore) const
 {
 	int32 Best = INDEX_NONE;
 	double BestDistance = MaxDistance;
@@ -146,7 +151,19 @@ int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double M
 		}
 		const FVector SeatWorld = GetActorTransform().TransformPosition(GetSeatEyeTransform(Seat).GetLocation());
 		const double Distance = FVector::Dist(SeatWorld, WorldLocation);
-		if (Distance <= BestDistance)
+		if (Distance > BestDistance)
+		{
+			continue;
+		}
+
+		// Not through the cab's back wall, or a shut cab door.
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(OzRailSeatView), true, Ignore);
+		FHitResult Hit;
+		if (GetWorld()->LineTraceSingleByChannel(Hit, WorldLocation, SeatWorld, ECC_Visibility, Params))
+		{
+			continue;
+		}
+
 		{
 			Best = Seat;
 			BestDistance = Distance;
@@ -224,7 +241,7 @@ void AOzRailTrainActor::Tick(float DeltaSeconds)
 	}
 
 	UpdateTransform();
-	UpdateDoors();
+	UpdateDoors(DeltaSeconds);
 }
 
 void AOzRailTrainActor::OnRep_VehicleState()
@@ -323,22 +340,62 @@ void AOzRailTrainActor::ApplyModel()
 		Component->RegisterComponent();
 
 		// Which side it is on: Unreal's +Y is to the right of a vehicle facing +X.
+		// Cab doors: which cab, by which end it is at.
 		const FVector InActor = Body->GetRelativeTransform().TransformPosition(LeafMesh->GetBoundingBox().GetCenter());
 		DoorLeaves.Add(Component);
 		DoorLeafModels.Add(Leaf);
 		DoorLeafSides.Add(InActor.Y > 0.0 ? ERailSide::Right : ERailSide::Left);
+		DoorLeafCab.Add(Leaf.Kind == EOzRailDoorKind::Cab ? (InActor.X > 0.0 ? 0 : 1) : INDEX_NONE);
 	}
 
 	UE_LOG(LogOzRail, Log, TEXT("%s: using model %s, %.1f m long, scale %.3f%s, %d door leaves"), *GetName(), *LoadedModel->GetName(),
 		ModelLength * Scale / 100.0, Scale, bAlongY ? TEXT(", turned to lie along the track") : TEXT(""), DoorLeaves.Num());
 }
 
-void AOzRailTrainActor::UpdateDoors()
+void AOzRailTrainActor::UpdateDoors(float DeltaSeconds)
 {
+	for (int32 Door = 0; Door < NumCabDoors; ++Door)
+	{
+		const float Target = IsCabDoorOpen(Door) ? 1.0f : 0.0f;
+		CabDoorSwing[Door] = FMath::FInterpConstantTo(CabDoorSwing[Door], Target, DeltaSeconds, 1.0f / CabDoorSwingSeconds);
+	}
+
 	for (int32 Index = 0; Index < DoorLeaves.Num(); ++Index)
 	{
-		const float Open = static_cast<float>(DisplayState.GetDoors(DoorLeafSides[Index]));
-		DoorLeaves[Index]->SetRelativeLocation(DoorLeafModels[Index].Evaluate(Open));
+		const int32 Cab = DoorLeafCab[Index];
+		const float Open = Cab != INDEX_NONE ? CabDoorSwing[Cab] : static_cast<float>(DisplayState.GetDoors(DoorLeafSides[Index]));
+		DoorLeaves[Index]->SetRelativeTransform(DoorLeafModels[Index].EvaluateTransform(Open));
+	}
+}
+
+int32 AOzRailTrainActor::FindCabDoorNear(const FVector& WorldLocation, double MaxDistance) const
+{
+	int32 Best = INDEX_NONE;
+	double BestDistance = MaxDistance;
+	for (int32 Index = 0; Index < DoorLeaves.Num(); ++Index)
+	{
+		if (DoorLeafCab[Index] == INDEX_NONE)
+		{
+			continue;
+		}
+		// Measured to the door as it hangs shut, so an open door can be found to close.
+		const UStaticMesh* Mesh = DoorLeaves[Index]->GetStaticMesh();
+		const FVector Shut = Body->GetComponentTransform().TransformPosition(Mesh->GetBoundingBox().GetCenter());
+		const double Distance = FVector::Dist(Shut, WorldLocation);
+		if (Distance <= BestDistance)
+		{
+			Best = DoorLeafCab[Index];
+			BestDistance = Distance;
+		}
+	}
+	return Best;
+}
+
+void AOzRailTrainActor::ToggleCabDoor(int32 Door)
+{
+	if (HasAuthority() && Door >= 0 && Door < NumCabDoors)
+	{
+		CabDoorsOpen ^= (1 << Door);
 	}
 }
 

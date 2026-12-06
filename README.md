@@ -146,13 +146,15 @@ To build and test from a terminal instead:
 ## Playing
 
 You start on foot in the saloon, behind the cab, with the tram at a platform.
+The cab is through the door in the middle of its back wall.
 
 | On foot | Does |
 | --- | --- |
 | W A S D | Walk |
 | Space | Jump |
 | Mouse | Look |
-| F | Sit in the cab seat you are next to: the driver's seat, or the second seat |
+| E | Open or close the cab door you are next to |
+| F | Sit in the cab seat you are next to, if you can see it: the driver's seat, or the second seat |
 
 | In the driver's seat | Does |
 | --- | --- |
@@ -210,7 +212,8 @@ same in one go.
   in and around the tram, sits in cab seats, and sends control requests to
   the host; and a text HUD.
 - Doors: per side in the sim, opening only at a stand, with traction cut and
-  the brake held while any are open. `UOzRailVehicleModel` describes a
+  the brake held while any are open. Cab doors are separate: hinged, worked
+  by whoever is next to them, open or shut for everyone. `UOzRailVehicleModel` describes a
   vehicle's body and door parts, each with its opening path; the train actor
   moves the parts from the sim's door state.
 - `OzRailTests`: seven tests covering the graph, fixed stepping, traction,

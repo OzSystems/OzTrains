@@ -26,9 +26,11 @@ AOzRailTrainActor fits the model to the track itself, so its scale and
 orientation do not need fixing here.
 """
 
+import base64
 import copy
 import itertools
 import json
+import math
 import os
 import struct
 
@@ -52,6 +54,12 @@ EXCLUDED_SLOTS = ("Please_Read",)
 
 # Points sampled along each leaf's opening path.
 PATH_SAMPLES = 16
+
+# The cab's back wall has no door in the model, so one is cut out of the
+# middle of it, at both ends: this wide, from the floor up to this height
+# above the rail (2.17 m is a line already in the wall). Metres.
+CAB_DOOR_WIDTH = 0.70
+CAB_DOOR_TOP = 2.167
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +109,7 @@ class Gltf:
         self.nodes = self.json["nodes"]
         self.parent = {c: i for i, n in enumerate(self.nodes) for c in n.get("children", [])}
         self._world = {}
+        self.extra = {}
 
     def world(self, i):
         """(translation, rotation, scale) of node i in the scene."""
@@ -156,6 +165,43 @@ class Gltf:
         offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0) + index * stride
         return struct.unpack_from(f"<{components}f", self.bin, offset)
 
+    def read_accessor(self, accessor_index):
+        accessor = self.json["accessors"][accessor_index]
+        components = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}[accessor["type"]]
+        fmt = {5126: "f", 5125: "I", 5123: "H", 5121: "B"}[accessor["componentType"]]
+        view = self.json["bufferViews"][accessor["bufferView"]]
+        size = struct.calcsize(fmt)
+        stride = view.get("byteStride", size * components)
+        base = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        buffer = self.bin if view.get("buffer", 0) == 0 else self.extra[view["buffer"]]
+        return [struct.unpack_from(f"<{components}{fmt}", buffer, base + k * stride) for k in range(accessor["count"])]
+
+    def add_accessor(self, values, accessor_type, component_type, target):
+        """Appends values to this file's extra buffer; returns the new accessor's index."""
+        fmt = {5126: "f", 5125: "I"}[component_type]
+        data = b"".join(struct.pack(f"<{len(v)}{fmt}", *v) for v in values)
+        if not hasattr(self, "extra_data"):
+            self.extra_data = bytearray()
+        while len(self.extra_data) % 4:
+            self.extra_data.append(0)
+        view = {"buffer": len(self.json["buffers"]), "byteOffset": len(self.extra_data), "byteLength": len(data), "target": target}
+        self.extra_data += data
+        self.json["bufferViews"].append(view)
+        accessor = {"bufferView": len(self.json["bufferViews"]) - 1, "componentType": component_type,
+                    "count": len(values), "type": accessor_type}
+        if accessor_type == "VEC3" and target == 34962:
+            accessor["min"] = [min(v[k] for v in values) for k in range(3)]
+            accessor["max"] = [max(v[k] for v in values) for k in range(3)]
+        self.json["accessors"].append(accessor)
+        return len(self.json["accessors"]) - 1
+
+    def finish_extra_buffer(self):
+        if getattr(self, "extra_data", None):
+            self.json["buffers"].append({
+                "byteLength": len(self.extra_data),
+                "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(self.extra_data)).decode("ascii")})
+            self.extra_data = None
+
     def translation_track(self, node):
         """[(time, local translation)] for node from the first animation, or None."""
         for animation in self.json.get("animations", [])[:1]:
@@ -177,6 +223,154 @@ def _sample(track, time):
             a = 0.0 if t1 == t0 else (time - t0) / (t1 - t0)
             return tuple(v0[k] + (v1[k] - v0[k]) * a for k in range(3))
     return track[-1][1]
+
+
+def _lerp_vertex(a, b, t):
+    return {k: tuple(a[k][i] + (b[k][i] - a[k][i]) * t for i in range(len(a[k]))) for k in a}
+
+
+def _clip(polygon, f):
+    """Sutherland-Hodgman: the part of a convex polygon where f(vertex) >= 0."""
+    out = []
+    for i, current in enumerate(polygon):
+        previous = polygon[i - 1]
+        fc, fp = f(current), f(previous)
+        if fc >= 0:
+            if fp < 0:
+                out.append(_lerp_vertex(previous, current, fp / (fp - fc)))
+            out.append(current)
+        elif fp >= 0:
+            out.append(_lerp_vertex(previous, current, fp / (fp - fc)))
+    return out
+
+
+def cut_cab_doors(gltf):
+    """Cuts a door out of the middle of each cab's back wall.
+
+    Each cab end's interior mesh gets the wall rebuilt around a door-sized
+    gap, and the door becomes a new node of its own. Texture coordinates and
+    normals are carried across the cut, so the wall looks as it did. Returns
+    cab door leaves for find_door_leaves' list.
+    """
+    leaves = []
+    for node_index, node in list(enumerate(gltf.nodes)):
+        parent = gltf.parent.get(node_index)
+        if "mesh" not in node or parent is None or "seg1_interior_lod0" not in gltf.nodes[parent].get("name", ""):
+            continue
+        mesh = gltf.json["meshes"][node["mesh"]]
+        primitive = mesh["primitives"][0]
+        positions = gltf.read_accessor(primitive["attributes"]["POSITION"])
+        normals = gltf.read_accessor(primitive["attributes"]["NORMAL"])
+        uvs = gltf.read_accessor(primitive["attributes"]["TEXCOORD_0"])
+        indices = [i[0] for i in gltf.read_accessor(primitive["indices"])]
+        world = [gltf.to_world(node_index, p) for p in positions]
+
+        # The back wall: the biggest flat area facing along the tram, 20-21.5 m out.
+        def facing_x(tri):
+            a, b, c = (world[i] for i in tri)
+            u = [b[k] - a[k] for k in range(3)]
+            v = [c[k] - a[k] for k in range(3)]
+            n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            length = math.sqrt(sum(x * x for x in n))
+            return (abs(n[0]) / length > 0.95, length / 2) if length > 0 else (False, 0)
+        triangles = [tuple(indices[k:k + 3]) for k in range(0, len(indices), 3)]
+        areas = {}
+        for tri in triangles:
+            facing, area = facing_x(tri)
+            cx = sum(world[i][0] for i in tri) / 3
+            if facing and 20.0 < abs(cx) < 21.5:
+                areas[round(cx, 2)] = areas.get(round(cx, 2), 0) + area
+        if not areas:
+            continue
+        wall_x = max(areas, key=areas.get)
+        if areas[wall_x] < 3.0:
+            continue
+        wall = [t for t in triangles if facing_x(t)[0] and abs(sum(world[i][0] for i in t) / 3 - wall_x) < 0.02]
+        floor = min(world[i][1] for t in wall for i in t)
+        z0, z1 = -CAB_DOOR_WIDTH / 2, CAB_DOOR_WIDTH / 2
+
+        regions_wall = [lambda v: z0 - v["w"][2], lambda v: v["w"][2] - z1]  # left of, right of the door
+        above = [lambda v: v["w"][2] - z0, lambda v: z1 - v["w"][2], lambda v: v["w"][1] - CAB_DOOR_TOP]
+        door_region = [lambda v: v["w"][2] - z0, lambda v: z1 - v["w"][2], lambda v: CAB_DOOR_TOP - v["w"][1]]
+
+        new_positions, new_normals, new_uvs = list(positions), list(normals), list(uvs)
+        body_indices, door_vertices = [], []
+
+        def emit(polygon, target_indices, target_vertices=None):
+            for k in range(1, len(polygon) - 1):
+                for v in (polygon[0], polygon[k], polygon[k + 1]):
+                    if target_vertices is not None:
+                        target_vertices.append(v)
+                    else:
+                        new_positions.append(v["l"])
+                        new_normals.append(v["n"])
+                        new_uvs.append(v["t"])
+                        target_indices.append(len(new_positions) - 1)
+
+        wall_set = set(wall)
+        for tri in triangles:
+            zs = [world[i][2] for i in tri]
+            if tri not in wall_set or max(zs) <= z0 or min(zs) >= z1:
+                body_indices += tri
+                continue
+            polygon = [{"w": world[i], "l": positions[i], "n": normals[i], "t": uvs[i]} for i in tri]
+            for f in regions_wall:
+                emit(_clip(polygon, f), body_indices)
+            piece = polygon
+            for f in above:
+                piece = _clip(piece, f)
+            emit(piece, body_indices)
+            piece = polygon
+            for f in door_region:
+                piece = _clip(piece, f)
+            emit(piece, None, door_vertices)
+
+        if not door_vertices:
+            continue
+
+        # The wall, with its gap.
+        primitive["attributes"] = {
+            "POSITION": gltf.add_accessor(new_positions, "VEC3", 5126, 34962),
+            "NORMAL": gltf.add_accessor(new_normals, "VEC3", 5126, 34962),
+            "TEXCOORD_0": gltf.add_accessor(new_uvs, "VEC2", 5126, 34962),
+        }
+        primitive["indices"] = gltf.add_accessor([(i,) for i in body_indices], "SCALAR", 5125, 34963)
+
+        # The door, as a node of its own beside the interior, in the same space.
+        door_primitive = {
+            "attributes": {
+                "POSITION": gltf.add_accessor([v["l"] for v in door_vertices], "VEC3", 5126, 34962),
+                "NORMAL": gltf.add_accessor([v["n"] for v in door_vertices], "VEC3", 5126, 34962),
+                "TEXCOORD_0": gltf.add_accessor([v["t"] for v in door_vertices], "VEC2", 5126, 34962),
+            },
+            "indices": gltf.add_accessor([(i,) for i in range(len(door_vertices))], "SCALAR", 5125, 34963),
+            "material": primitive["material"],
+        }
+        gltf.json["meshes"].append({"name": "cab_door", "primitives": [door_primitive]})
+        door_node = {"name": f"cab_door_{'front' if wall_x > 0 else 'rear'}", "mesh": len(gltf.json["meshes"]) - 1}
+        for key in ("translation", "rotation", "scale", "matrix"):
+            if key in node:
+                door_node[key] = node[key]
+        gltf.nodes.append(door_node)
+        door_index = len(gltf.nodes) - 1
+        gltf.nodes[parent].setdefault("children", []).append(door_index)
+        gltf.parent[door_index] = parent
+
+        # Hinged on one side, swinging out of the cab into the saloon.
+        leaves.append({
+            "kind": "cab",
+            "meshes": [door_index],
+            "centre": [wall_x, (floor + CAB_DOOR_TOP) / 2, 0.0],
+            "hinge": (wall_x, floor, z0),
+            "free_edge": (wall_x, floor, z1),
+            "axis": (0.0, 1.0, 0.0),
+            "toward_saloon": (-math.copysign(1.0, wall_x), 0.0, 0.0),
+            "path": [(0.0, 0.0, 0.0)],
+        })
+        unreal.log(f"Cut a {CAB_DOOR_WIDTH:.2f} x {CAB_DOOR_TOP - floor:.2f} m door in the cab wall at {wall_x:+.2f} m")
+
+    gltf.finish_extra_buffer()
+    return leaves
 
 
 def find_door_leaves(gltf):
@@ -243,6 +437,8 @@ def find_door_leaves(gltf):
             unreal.log_warning(f"Door leaf at {leaf['centre']} has no animation and nothing opposite to copy; it will not open.")
             leaf["path"] = [(0.0, 0.0, 0.0)]
 
+    for leaf in leaves:
+        leaf["kind"] = "passenger"
     leaves.sort(key=lambda l: (l["centre"][length_axis], l["centre"][side_axis]))
     return leaves
 
@@ -368,11 +564,12 @@ def _sampler_for(texture):
     return unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if texture.get_editor_property("srgb") else unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR
 
 
-def build_opaque_material(name):
+def build_opaque_material(name, two_sided):
     """A plain opaque PBR material from the glTF textures named after material `name`."""
     library = unreal.MaterialEditingLibrary
     material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
         f"{name}_Opaque", DESTINATION, unreal.Material, unreal.MaterialFactoryNew())
+    material.set_editor_property("two_sided", two_sided)
 
     def sample(suffix, y):
         texture = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{name}_{suffix}")
@@ -417,7 +614,7 @@ def fix_materials(body):
             continue
         if material.get_editor_property("shading_model") != unreal.MaterialShadingModel.MSM_THIN_TRANSLUCENT:
             continue
-        replacement = build_opaque_material(str(slot.material_slot_name))
+        replacement = build_opaque_material(str(slot.material_slot_name), material.get_editor_property("two_sided"))
         body.set_material(index, replacement)
         unreal.log(f"{slot.material_slot_name}: replaced with opaque {replacement.get_name()}")
 
@@ -528,6 +725,23 @@ def import_doors(gltf, leaves):
         entry = unreal.OzRailDoorLeafModel()
         entry.set_editor_property("mesh", mesh)
         entry.set_editor_property("open_path", [to_unreal(d) for d in leaf["path"]])
+        if leaf["kind"] == "cab":
+            entry.set_editor_property("kind", unreal.OzRailDoorKind.CAB)
+            pivot = to_unreal(leaf["hinge"])
+            axis = to_unreal(leaf["axis"])
+            axis = unreal.Vector(axis.x / 100.0, axis.y / 100.0, axis.z / 100.0)
+            free = to_unreal(leaf["free_edge"])
+            saloon = to_unreal(leaf["toward_saloon"])
+            # A quarter turn about the hinge moves the free edge by axis x (edge - pivot);
+            # pick the direction that takes it into the saloon. Axis mapping may mirror,
+            # so this is decided in Unreal's space.
+            v = (free.x - pivot.x, free.y - pivot.y, free.z - pivot.z)
+            a = (axis.x, axis.y, axis.z)
+            turned = (a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0])
+            sign = 1.0 if turned[0] * saloon.x + turned[1] * saloon.y + turned[2] * saloon.z > 0 else -1.0
+            entry.set_editor_property("hinge_pivot", pivot)
+            entry.set_editor_property("hinge_axis", axis)
+            entry.set_editor_property("open_angle_degrees", 90.0 * sign)
         entries.append(entry)
 
     model = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{MODEL_NAME}")
@@ -553,7 +767,7 @@ def main():
     gltf, leaves = None, []
     if source.lower().endswith(".gltf"):
         gltf = Gltf(source)
-        leaves = find_door_leaves(gltf)
+        leaves = find_door_leaves(gltf) + cut_cab_doors(gltf)
         unreal.log(f"Found {len(leaves)} door leaves; opening takes {max((l.get('open_seconds', 0) for l in leaves), default=0):.2f} s in the model")
     else:
         unreal.log_warning("Not a .gltf: importing the body only, doors shut.")

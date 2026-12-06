@@ -38,6 +38,10 @@ not feed it to generative AI tools.
    real door openings and walkable collision, and the 28 door leaves, which
    open along the paths in the model's own door animation.
 
+   The model's cab back walls are solid, so the import cuts a 0.70 x 1.82 m
+   door out of the middle of each and hinges it; `CAB_DOOR_WIDTH` and
+   `CAB_DOOR_TOP` in `import_flexity2.py` set its size.
+
 Without it the test tram is a grey box. The model carries G:link and operator
 branding in its textures, which breaks the Branding rule in
 `Content/README.md`; it is acceptable only because it never enters the repo.

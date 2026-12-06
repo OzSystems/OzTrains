@@ -43,6 +43,9 @@ public:
 	/** The free seat F would sit in from here, or INDEX_NONE. */
 	int32 GetSeatInReach() const;
 
+	/** The cab door E would open or close from here, or INDEX_NONE. */
+	int32 GetCabDoorInReach() const;
+
 	/** This player's own nudge to the seat position, in metres (X forward, Y left, Z up). Local only. */
 	FVector GetSeatNudgeMetres() const { return SeatNudge; }
 
@@ -64,6 +67,9 @@ private:
 
 	UFUNCTION(Server, Reliable)
 	void ServerToggleSeat();
+
+	UFUNCTION(Server, Reliable)
+	void ServerToggleCabDoor(int32 Door);
 
 	UFUNCTION(Server, Reliable)
 	void ServerRequestControls(const FOzRailControlRequest& Request);

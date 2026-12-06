@@ -6,6 +6,15 @@
 
 class UStaticMesh;
 
+UENUM(BlueprintType)
+enum class EOzRailDoorKind : uint8
+{
+	/** A passenger door, opened per side by the driver through the sim. */
+	Passenger,
+	/** The door in a cab's back wall, opened by whoever is next to it. */
+	Cab,
+};
+
 /** One door leaf of a vehicle model: its mesh, and how it moves when it opens. */
 USTRUCT(BlueprintType)
 struct OZRAILRUNTIME_API FOzRailDoorLeafModel
@@ -24,8 +33,25 @@ struct OZRAILRUNTIME_API FOzRailDoorLeafModel
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Door")
 	TArray<FVector> OpenPath;
 
-	/** Offset at Fraction open, 0 to 1. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Door")
+	EOzRailDoorKind Kind = EOzRailDoorKind::Passenger;
+
+	/** For hinged doors: a point on the hinge and its direction, in the body mesh's space, and how far it swings. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Door")
+	FVector HingePivot = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Door")
+	FVector HingeAxis = FVector::UpVector;
+
+	/** Zero for doors that only slide. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Door")
+	float OpenAngleDegrees = 0.0f;
+
+	/** Offset along OpenPath at Fraction open, 0 to 1. */
 	FVector Evaluate(float Fraction) const;
+
+	/** The leaf's transform relative to the body at Fraction open: path offset and hinge swing. */
+	FTransform EvaluateTransform(float Fraction) const;
 };
 
 /**
