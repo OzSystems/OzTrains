@@ -91,9 +91,9 @@ the same line. Rule 1 is what makes this affordable.
   in `OzRailRuntime/Net`. Hosting, finding and joining sessions lives in
   `Source/OzTrains/Online`, which has no code yet; for now, join by IP (see
   [Trying multiplayer](#trying-multiplayer)).
-- **One driver per train.** Players walk around and sit in a cab seat with F.
-  Whoever is in the driver's seat drives; anyone in the second seat sees the
-  driver's controls, and the host ignores requests from anyone else.
+- **One driver per train.** Players walk around and sit in the driver's seat
+  with F. Whoever is in it drives; the host ignores control requests from
+  anyone else, who can still stand in the cab and watch.
 - **Steam is switched on in config** with Valve's public test app ID (480).
   Swap in our own app ID in `Config/DefaultEngine.ini` when we have one.
 
@@ -154,7 +154,7 @@ The cab is through the door in the middle of its back wall.
 | Space | Jump |
 | Mouse | Look |
 | E | Open or close the cab door you are next to |
-| F | Sit in the cab seat you are next to, if you can see it: the driver's seat, or the second seat |
+| F | Sit in the driver's seat: from the open cab door, or inside the cab |
 
 | In the driver's seat | Does |
 | --- | --- |
@@ -174,19 +174,32 @@ The seat nudge is for fitting a new model: the HUD shows where the eye ends
 up, and those numbers go into `TestTrainDriverEye` in
 `Config/DefaultGame.ini`. Only you see the nudge.
 
+## Playing outside the editor
+
+`Tools/scripts/play.ps1` starts the game filling the screen (a borderless
+window at the desktop's resolution; Alt+Enter toggles it):
+
+```
+powershell -File Tools/scripts/play.ps1
+```
+
+In the editor, Play runs it in the viewport; F11 there makes that fill the
+screen.
+
 ## Trying multiplayer
 
-`-nosteam` skips Steam, and players connect by IP instead. From a terminal,
-start a host and then a client:
+`-nosteam` skips Steam, and players connect by address instead. Start a host,
+then join it:
 
 ```
-UnrealEditor.exe "<path>\OzTrains.uproject" /Game/OzTrains/Routes/TestOval/L_TestOval?listen -game -windowed -ResX=960 -ResY=540 -nosteam
-UnrealEditor.exe "<path>\OzTrains.uproject" 127.0.0.1 -game -windowed -ResX=960 -ResY=540 -nosteam
+powershell -File Tools/scripts/play.ps1 -Host
+powershell -File Tools/scripts/play.ps1 -Join 127.0.0.1
 ```
 
-Over a LAN, replace `127.0.0.1` with the host's address. In the editor, setting
-the Play button's options to two players and "Play As Listen Server" does the
-same in one go.
+Over a LAN, join the host's address instead of `127.0.0.1`. To run both on one
+PC side by side, add `-Windowed` to each. In the editor, setting the Play
+button's options to two players and "Play As Listen Server" does the same in
+one go.
 
 ## What exists so far
 

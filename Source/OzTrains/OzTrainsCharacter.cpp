@@ -70,7 +70,7 @@ bool AOzTrainsCharacter::IsDriving() const
 
 int32 AOzTrainsCharacter::GetSeatInReach() const
 {
-	return Seat == INDEX_NONE && Train.IsValid() ? Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach, this) : INDEX_NONE;
+	return Seat == INDEX_NONE && Train.IsValid() ? Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach) : INDEX_NONE;
 }
 
 int32 AOzTrainsCharacter::GetCabDoorInReach() const
@@ -182,7 +182,7 @@ void AOzTrainsCharacter::ServerToggleSeat_Implementation()
 	}
 	else
 	{
-		const int32 Wanted = Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach, this);
+		const int32 Wanted = Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach);
 		if (Wanted != INDEX_NONE && Train->TrySit(this, Wanted))
 		{
 			Seat = Wanted;

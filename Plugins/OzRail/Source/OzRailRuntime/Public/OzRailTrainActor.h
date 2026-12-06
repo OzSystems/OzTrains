@@ -61,8 +61,8 @@ public:
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Cab")
 	FVector DriverEyeMetres = FVector(20.15, 0.0, 1.65);
 
-	/** Seat 0 is the driver's; seat 1 is beside it, for a second player. */
-	static constexpr int32 NumSeats = 2;
+	/** One seat: the driver's, in the front cab. */
+	static constexpr int32 NumSeats = 1;
 
 	/** Cab doors: 0 at the front cab, 1 at the rear. */
 	static constexpr int32 NumCabDoors = 2;
@@ -83,10 +83,10 @@ public:
 
 	/**
 	 * The free seat whose eye position is nearest WorldLocation, within
-	 * MaxDistance (cm) and in plain view of it (not through a wall); else
-	 * INDEX_NONE. Ignore is left out of the view check.
+	 * MaxDistance (cm), if WorldLocation is in the cab: through the cab door,
+	 * where the model has one. Else INDEX_NONE.
 	 */
-	int32 FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance, const AActor* Ignore = nullptr) const;
+	int32 FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance) const;
 
 	/** Host only. Puts Pawn in Seat if it is free. */
 	bool TrySit(APawn* Pawn, int32 Seat);

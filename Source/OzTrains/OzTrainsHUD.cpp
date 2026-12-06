@@ -72,8 +72,7 @@ void AOzTrainsHUD::DrawHUD()
 		const int32 InReach = Player->GetSeatInReach();
 		if (InReach != INDEX_NONE)
 		{
-			const FString Prompt = InReach == 0 ? TEXT("F  sit in the driver's seat") : TEXT("F  sit in the second seat");
-			DrawText(Prompt, Text, Canvas->ClipX * 0.5f - 110.0f, PromptY, Font);
+			DrawText(TEXT("F  sit in the driver's seat"), Text, Canvas->ClipX * 0.5f - 110.0f, PromptY, Font);
 			PromptY += Line;
 		}
 		const int32 Door = Player->GetCabDoorInReach();
@@ -81,7 +80,7 @@ void AOzTrainsHUD::DrawHUD()
 		{
 			DrawText(Train->IsCabDoorOpen(Door) ? TEXT("E  close the cab door") : TEXT("E  open the cab door"), Text, Canvas->ClipX * 0.5f - 110.0f, PromptY, Font);
 		}
-		DrawText(TEXT("WASD  walk    Space  jump    Mouse  look    E  cab door    F  sit, by a cab seat"), Hint, Left, Canvas->ClipY - 40.0f, Small);
+		DrawText(TEXT("WASD  walk    Space  jump    Mouse  look    E  cab door    F  sit, in the cab"), Hint, Left, Canvas->ClipY - 40.0f, Small);
 		return;
 	}
 
@@ -110,15 +109,10 @@ void AOzTrainsHUD::DrawHUD()
 	{
 		DrawText(TEXT("W/S  power / brake    X  coast    R/V  reverser    E  emergency brake    Q/P  left / right doors    F  stand up"), Hint, Left, Y, Small);
 	}
-	else
-	{
-		DrawText(Train->GetDriver() ? TEXT("Second seat: someone else is driving.    F  stand up") : TEXT("Second seat.    F  stand up"), Hint, Left, Y, Small);
-	}
 	Y += Line;
 
 	// Where this seat is, so the right numbers can go into config for a new model.
-	const FVector Base = Train->DriverEyeMetres + (Player->GetSeat() == 1 ? FVector(0.0, -0.6, 0.0) : FVector::ZeroVector);
-	const FVector Eye = Base + Player->GetSeatNudgeMetres();
-	DrawText(FString::Printf(TEXT("%s eye  X %.2f  Y %.2f  Z %.2f m    Arrows, PgUp/PgDn  move    Home  reset"),
-		Player->GetSeat() == 0 ? TEXT("Driver's") : TEXT("Second seat"), Eye.X, Eye.Y, Eye.Z), Hint, Left, Y, Small);
+	const FVector Eye = Train->DriverEyeMetres + Player->GetSeatNudgeMetres();
+	DrawText(FString::Printf(TEXT("Driver's eye  X %.2f  Y %.2f  Z %.2f m    Arrows, PgUp/PgDn  move    Home  reset"),
+		Eye.X, Eye.Y, Eye.Z), Hint, Left, Y, Small);
 }

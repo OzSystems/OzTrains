@@ -2,7 +2,6 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
-#include "CollisionQueryParams.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -22,9 +21,6 @@ namespace
 
 	// Rail top above the track centreline, matching AOzRailTestTrack.
 	constexpr double RailTop = 0.3;
-
-	// The second seat, relative to the driver's eye: beside it, to the right.
-	const FVector SecondSeatFromDriver(0.0, -0.6, 0.0);
 
 	// Seconds for a cab door to swing fully open or shut.
 	constexpr float CabDoorSwingSeconds = 1.2f;
@@ -139,8 +135,25 @@ int32 AOzRailTrainActor::GetSeatOf(const APawn* Pawn) const
 	return INDEX_NONE;
 }
 
-int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance, const AActor* Ignore) const
+int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance) const
 {
+	// In the cab: past the front cab's door, or standing in it while it is
+	// open (the cab is shallow, and the driver's chair fills most of it).
+	const FVector Local = GetActorTransform().InverseTransformPosition(WorldLocation);
+	for (int32 Index = 0; Index < DoorLeaves.Num(); ++Index)
+	{
+		if (DoorLeafCab[Index] == 0)
+		{
+			const FVector DoorShut = Body->GetRelativeTransform().TransformPosition(DoorLeaves[Index]->GetStaticMesh()->GetBoundingBox().GetCenter());
+			const double DoorwayDepth = IsCabDoorOpen(0) ? 60.0 : 0.0;
+			if (Local.X < DoorShut.X - DoorwayDepth)
+			{
+				return INDEX_NONE;
+			}
+			break;
+		}
+	}
+
 	int32 Best = INDEX_NONE;
 	double BestDistance = MaxDistance;
 	for (int32 Seat = 0; Seat < NumSeats; ++Seat)
@@ -149,21 +162,8 @@ int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double M
 		{
 			continue;
 		}
-		const FVector SeatWorld = GetActorTransform().TransformPosition(GetSeatEyeTransform(Seat).GetLocation());
-		const double Distance = FVector::Dist(SeatWorld, WorldLocation);
-		if (Distance > BestDistance)
-		{
-			continue;
-		}
-
-		// Not through the cab's back wall, or a shut cab door.
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(OzRailSeatView), true, Ignore);
-		FHitResult Hit;
-		if (GetWorld()->LineTraceSingleByChannel(Hit, WorldLocation, SeatWorld, ECC_Visibility, Params))
-		{
-			continue;
-		}
-
+		const double Distance = FVector::Dist(GetSeatEyeTransform(Seat).GetLocation(), Local);
+		if (Distance <= BestDistance)
 		{
 			Best = Seat;
 			BestDistance = Distance;
@@ -181,7 +181,7 @@ bool AOzRailTrainActor::TrySit(APawn* Pawn, int32 Seat)
 
 	Stand(Pawn);
 	SeatOccupants[Seat] = Pawn;
-	UE_LOG(LogOzRail, Log, TEXT("%s sat in %s seat of %s"), *Pawn->GetName(), Seat == 0 ? TEXT("the driver's") : TEXT("the second"), *GetName());
+	UE_LOG(LogOzRail, Log, TEXT("%s sat in the driver's seat of %s"), *Pawn->GetName(), *GetName());
 	return true;
 }
 
@@ -396,17 +396,13 @@ void AOzRailTrainActor::ToggleCabDoor(int32 Door)
 	if (HasAuthority() && Door >= 0 && Door < NumCabDoors)
 	{
 		CabDoorsOpen ^= (1 << Door);
+		UE_LOG(LogOzRail, Log, TEXT("%s: %s cab door %s"), *GetName(), Door == 0 ? TEXT("front") : TEXT("rear"), IsCabDoorOpen(Door) ? TEXT("opened") : TEXT("closed"));
 	}
 }
 
 FTransform AOzRailTrainActor::GetSeatEyeTransform(int32 Seat) const
 {
-	FVector EyeMetres = DriverEyeMetres + FVector(0.0, 0.0, RailTop);
-	if (Seat == 1)
-	{
-		EyeMetres += SecondSeatFromDriver;
-	}
-	return FTransform(FRotator::ZeroRotator, OzRail::SimToUnreal(EyeMetres));
+	return FTransform(FRotator::ZeroRotator, OzRail::SimToUnreal(DriverEyeMetres + FVector(0.0, 0.0, RailTop)));
 }
 
 FVector AOzRailTrainActor::GetBoardingLocation() const
