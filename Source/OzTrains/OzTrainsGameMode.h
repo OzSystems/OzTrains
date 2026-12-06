@@ -21,10 +21,19 @@ public:
 	virtual void StartPlay() override;
 
 	/**
-	 * Model for the test tram. Set in Config/DefaultGame.ini. It points at a
-	 * third-party model each developer imports for themselves; without it the
-	 * tram is a box. See SourceArt/README.md.
+	 * Model for the test tram (a UOzRailVehicleModel). Set in
+	 * Config/DefaultGame.ini. It points at a third-party model each developer
+	 * imports for themselves; without it the tram is a box. See
+	 * SourceArt/README.md.
 	 */
 	UPROPERTY(Config)
-	FSoftObjectPath TestTrainMesh;
+	FSoftObjectPath TestTrainModel;
+
+	/**
+	 * The test tram's driver's eye, in metres from its centre at rail-top
+	 * height (X forward, Y left, Z up). Depends on the model; find it with the
+	 * seat nudge keys in game. Zero keeps the train's default.
+	 */
+	UPROPERTY(Config)
+	FVector TestTrainDriverEye = FVector::ZeroVector;
 };

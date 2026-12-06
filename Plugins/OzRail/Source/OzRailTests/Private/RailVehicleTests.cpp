@@ -198,4 +198,61 @@ bool FRailVehicleEndOfLineTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRailVehicleDoorsTest, "OzRail.Core.Vehicle.Doors",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRailVehicleDoorsTest::RunTest(const FString& Parameters)
+{
+	FRailVehicleSpec Spec;
+	Spec.DoorOpenSeconds = 3.0;
+	Spec.DoorCloseSeconds = 3.0;
+
+	FRailSimWorld World;
+	const FRailEdgeId Edge = AddStraight(World.GetGraph(), 5000.0);
+	const FRailVehicleId Tram = World.AddVehicle(Spec, StateAt(Edge, 100.0, 10.0));
+	const auto State = [&World, Tram]() -> const FRailVehicleState& { return World.GetVehicle(Tram).GetState(); };
+
+	// Asking for doors while running does nothing.
+	FRailVehicleControls Running = Controls(0.0, 0.0, ERailReverser::Forward);
+	Running.bDoorsOpenRight = true;
+	World.RequestControls(Tram, Running);
+	RunFor(World, 1.0);
+	TestEqual(TEXT("Doors stay shut while running"), State().DoorsRight, 0.0);
+
+	// Stop, and the requested doors open over their opening time.
+	FRailVehicleControls Stopping = Running;
+	Stopping.Brake = 1.0;
+	World.RequestControls(Tram, Stopping);
+	RunFor(World, 15.0);
+	TestEqual(TEXT("Stopped"), State().Speed, 0.0);
+	TestTrue(TEXT("Requested side opens at a stand"), State().DoorsRight > 0.0);
+	TestEqual(TEXT("Other side stays shut"), State().DoorsLeft, 0.0);
+
+	FRailSimWorld Opening;
+	const FRailEdgeId OpeningEdge = AddStraight(Opening.GetGraph(), 5000.0);
+	const FRailVehicleId OpeningTram = Opening.AddVehicle(Spec, StateAt(OpeningEdge, 100.0));
+	FRailVehicleControls OpenLeft = Controls(1.0, 0.0, ERailReverser::Forward);
+	OpenLeft.bDoorsOpenLeft = true;
+	Opening.RequestControls(OpeningTram, OpenLeft);
+	RunFor(Opening, 1.5);
+	const FRailVehicleState& Half = Opening.GetVehicle(OpeningTram).GetState();
+	TestTrue(TEXT("Half open after half the opening time"), FMath::IsNearlyEqual(Half.DoorsLeft, 0.5, 0.02));
+	RunFor(Opening, 5.0);
+	TestEqual(TEXT("Fully open"), Opening.GetVehicle(OpeningTram).GetState().DoorsLeft, 1.0);
+	TestEqual(TEXT("No traction with doors open, even at full power"), Opening.GetVehicle(OpeningTram).GetState().Speed, 0.0);
+
+	// Close, and power takes the tram away once the doors are shut.
+	FRailVehicleControls Close = OpenLeft;
+	Close.bDoorsOpenLeft = false;
+	Opening.RequestControls(OpeningTram, Close);
+	RunFor(Opening, 2.0);
+	TestTrue(TEXT("Still closing"), Opening.GetVehicle(OpeningTram).GetState().DoorsLeft > 0.0);
+	TestEqual(TEXT("No traction until fully shut"), Opening.GetVehicle(OpeningTram).GetState().Speed, 0.0);
+	RunFor(Opening, 3.0);
+	TestEqual(TEXT("Shut"), Opening.GetVehicle(OpeningTram).GetState().DoorsLeft, 0.0);
+	TestTrue(TEXT("Moves off once shut"), Opening.GetVehicle(OpeningTram).GetState().Speed > 0.0);
+
+	return true;
+}
+
 #endif

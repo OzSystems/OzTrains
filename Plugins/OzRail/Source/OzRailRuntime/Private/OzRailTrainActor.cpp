@@ -1,6 +1,7 @@
 #include "OzRailTrainActor.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -21,9 +22,12 @@ namespace
 	// Rail top above the track centreline, matching AOzRailTestTrack.
 	constexpr double RailTop = 0.3;
 
-	// Driver's eye position, back from the front end and above rail top.
-	constexpr double DriverSetBack = 1.6;
-	constexpr double EyeAboveRail = 2.3;
+	// The second seat, relative to the driver's eye: behind and to the right.
+	const FVector SecondSeatFromDriver(-0.9, -0.7, -0.1);
+
+	// Where joining players appear: back from the driver's eye, above the floor.
+	constexpr double BoardingSetBack = 4.0;
+	constexpr double BoardingHeight = 1.4;
 }
 
 AOzRailTrainActor::AOzRailTrainActor()
@@ -34,6 +38,8 @@ AOzRailTrainActor::AOzRailTrainActor()
 
 	// Clients work out the transform from the replicated sim state.
 	SetReplicatingMovement(false);
+
+	SeatOccupants.SetNum(NumSeats);
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> ShapeMaterial(TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
@@ -54,8 +60,9 @@ void AOzRailTrainActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
 	DOREPLIFETIME(AOzRailTrainActor, VehicleState);
-	DOREPLIFETIME(AOzRailTrainActor, Driver);
-	DOREPLIFETIME_CONDITION(AOzRailTrainActor, BodyMesh, COND_InitialOnly);
+	DOREPLIFETIME(AOzRailTrainActor, SeatOccupants);
+	DOREPLIFETIME_CONDITION(AOzRailTrainActor, DriverEyeMetres, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(AOzRailTrainActor, Model, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AOzRailTrainActor, bReverseBodyMesh, COND_InitialOnly);
 }
 
@@ -69,7 +76,7 @@ void AOzRailTrainActor::BeginPlay()
 {
 	Super::BeginPlay();
 
-	ApplyBodyMesh();
+	ApplyModel();
 
 	if (HasAuthority())
 	{
@@ -110,25 +117,71 @@ void AOzRailTrainActor::TryAddToSim()
 	VehicleState = FOzRailVehicleNetState::FromSim(Initial);
 }
 
-APawn* AOzRailTrainActor::GetDriver() const
+APawn* AOzRailTrainActor::GetSeatOccupant(int32 Seat) const
 {
-	return IsValid(Driver) ? Driver.Get() : nullptr;
+	return SeatOccupants.IsValidIndex(Seat) && IsValid(SeatOccupants[Seat]) ? SeatOccupants[Seat].Get() : nullptr;
+}
+
+int32 AOzRailTrainActor::GetSeatOf(const APawn* Pawn) const
+{
+	for (int32 Seat = 0; Seat < SeatOccupants.Num(); ++Seat)
+	{
+		if (Pawn != nullptr && GetSeatOccupant(Seat) == Pawn)
+		{
+			return Seat;
+		}
+	}
+	return INDEX_NONE;
+}
+
+int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance) const
+{
+	int32 Best = INDEX_NONE;
+	double BestDistance = MaxDistance;
+	for (int32 Seat = 0; Seat < NumSeats; ++Seat)
+	{
+		if (GetSeatOccupant(Seat) != nullptr)
+		{
+			continue;
+		}
+		const FVector SeatWorld = GetActorTransform().TransformPosition(GetSeatEyeTransform(Seat).GetLocation());
+		const double Distance = FVector::Dist(SeatWorld, WorldLocation);
+		if (Distance <= BestDistance)
+		{
+			Best = Seat;
+			BestDistance = Distance;
+		}
+	}
+	return Best;
+}
+
+bool AOzRailTrainActor::TrySit(APawn* Pawn, int32 Seat)
+{
+	if (!HasAuthority() || Pawn == nullptr || !SeatOccupants.IsValidIndex(Seat) || GetSeatOccupant(Seat) != nullptr)
+	{
+		return false;
+	}
+
+	Stand(Pawn);
+	SeatOccupants[Seat] = Pawn;
+	UE_LOG(LogOzRail, Log, TEXT("%s sat in %s seat of %s"), *Pawn->GetName(), Seat == 0 ? TEXT("the driver's") : TEXT("the second"), *GetName());
+	return true;
+}
+
+void AOzRailTrainActor::Stand(APawn* Pawn)
+{
+	const int32 Seat = GetSeatOf(Pawn);
+	if (HasAuthority() && Seat != INDEX_NONE)
+	{
+		SeatOccupants[Seat] = nullptr;
+		UE_LOG(LogOzRail, Log, TEXT("%s stood up from %s"), *Pawn->GetName(), *GetName());
+	}
 }
 
 bool AOzRailTrainActor::RequestControls(const FOzRailControlRequest& Request, const APawn* Requester)
 {
 	UOzRailWorldSubsystem* Rail = GetRail();
-	if (!HasAuthority() || VehicleId == INDEX_NONE || Rail == nullptr || Requester == nullptr)
-	{
-		return false;
-	}
-
-	if (GetDriver() == nullptr)
-	{
-		Driver = const_cast<APawn*>(Requester);
-		UE_LOG(LogOzRail, Log, TEXT("%s is now driving %s"), *Requester->GetName(), *GetName());
-	}
-	if (Driver != Requester)
+	if (!HasAuthority() || VehicleId == INDEX_NONE || Rail == nullptr || Requester == nullptr || Requester != GetDriver())
 	{
 		return false;
 	}
@@ -171,6 +224,7 @@ void AOzRailTrainActor::Tick(float DeltaSeconds)
 	}
 
 	UpdateTransform();
+	UpdateDoors();
 }
 
 void AOzRailTrainActor::OnRep_VehicleState()
@@ -203,15 +257,16 @@ void AOzRailTrainActor::UpdateTransform()
 	SetActorLocationAndRotation(OzRail::SimToUnreal(Centre), OzRail::SimDirectionToUnreal(Forward).Rotation());
 }
 
-void AOzRailTrainActor::ApplyBodyMesh()
+void AOzRailTrainActor::ApplyModel()
 {
-	UStaticMesh* Mesh = BodyMesh.IsNull() ? nullptr : BodyMesh.LoadSynchronous();
+	const UOzRailVehicleModel* LoadedModel = Model.IsNull() ? nullptr : Model.LoadSynchronous();
+	UStaticMesh* Mesh = LoadedModel && !LoadedModel->Body.IsNull() ? LoadedModel->Body.LoadSynchronous() : nullptr;
 	if (Mesh == nullptr)
 	{
-		if (!BodyMesh.IsNull())
+		if (!Model.IsNull())
 		{
-			UE_LOG(LogOzRail, Warning, TEXT("%s: body mesh %s not found, showing a box instead. See SourceArt/README.md."),
-				*GetName(), *BodyMesh.ToString());
+			UE_LOG(LogOzRail, Warning, TEXT("%s: model %s not found, showing a box instead. See SourceArt/README.md."),
+				*GetName(), *Model.ToString());
 		}
 
 		// The placeholder box set up in the constructor, tinted.
@@ -226,6 +281,10 @@ void AOzRailTrainActor::ApplyBodyMesh()
 
 	Body->SetStaticMesh(Mesh);
 	Body->EmptyOverrideMaterials();
+
+	// Players walk inside it. The import gives the mesh per-polygon collision,
+	// so the floor, walls and seats are solid but the doorways and aisle are not.
+	Body->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 
 	// Fit the model to the vehicle. Its longest horizontal side runs along the
 	// track; a length far from the vehicle's means it came in at the wrong
@@ -247,17 +306,53 @@ void AOzRailTrainActor::ApplyBodyMesh()
 	Body->SetRelativeScale3D(FVector(Scale));
 	Body->SetRelativeLocation(FVector(-Centre.X, -Centre.Y, RailTop * 100.0 - Bottom));
 
-	UE_LOG(LogOzRail, Log, TEXT("%s: using body mesh %s, %.1f m long, scale %.3f%s"), *GetName(), *Mesh->GetName(),
-		ModelLength * Scale / 100.0, Scale, bAlongY ? TEXT(", turned to lie along the track") : TEXT(""));
+	// Door leaves are modelled in place in the body's space, so they hang off
+	// the body with no offset of their own until they open.
+	for (const FOzRailDoorLeafModel& Leaf : LoadedModel->DoorLeaves)
+	{
+		UStaticMesh* LeafMesh = Leaf.Mesh.LoadSynchronous();
+		if (LeafMesh == nullptr)
+		{
+			continue;
+		}
+
+		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+		Component->SetupAttachment(Body);
+		Component->SetStaticMesh(LeafMesh);
+		Component->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
+		Component->RegisterComponent();
+
+		// Which side it is on: Unreal's +Y is to the right of a vehicle facing +X.
+		const FVector InActor = Body->GetRelativeTransform().TransformPosition(LeafMesh->GetBoundingBox().GetCenter());
+		DoorLeaves.Add(Component);
+		DoorLeafModels.Add(Leaf);
+		DoorLeafSides.Add(InActor.Y > 0.0 ? ERailSide::Right : ERailSide::Left);
+	}
+
+	UE_LOG(LogOzRail, Log, TEXT("%s: using model %s, %.1f m long, scale %.3f%s, %d door leaves"), *GetName(), *LoadedModel->GetName(),
+		ModelLength * Scale / 100.0, Scale, bAlongY ? TEXT(", turned to lie along the track") : TEXT(""), DoorLeaves.Num());
 }
 
-FTransform AOzRailTrainActor::GetCabSeatTransform(int32 Seat) const
+void AOzRailTrainActor::UpdateDoors()
 {
-	// Seat 0 is the driver, on the centreline. Seat 1 is beside and behind them.
-	const double Front = 0.5 * Spec.LengthMetres - DriverSetBack;
-	const FVector SeatMetres = Seat == 0
-		? FVector(Front, 0.0, RailTop + EyeAboveRail)
-		: FVector(Front - 0.9, -0.7, RailTop + EyeAboveRail - 0.1);
+	for (int32 Index = 0; Index < DoorLeaves.Num(); ++Index)
+	{
+		const float Open = static_cast<float>(DisplayState.GetDoors(DoorLeafSides[Index]));
+		DoorLeaves[Index]->SetRelativeLocation(DoorLeafModels[Index].Evaluate(Open));
+	}
+}
 
-	return FTransform(FRotator::ZeroRotator, OzRail::SimToUnreal(SeatMetres));
+FTransform AOzRailTrainActor::GetSeatEyeTransform(int32 Seat) const
+{
+	FVector EyeMetres = DriverEyeMetres + FVector(0.0, 0.0, RailTop);
+	if (Seat == 1)
+	{
+		EyeMetres += SecondSeatFromDriver;
+	}
+	return FTransform(FRotator::ZeroRotator, OzRail::SimToUnreal(EyeMetres));
+}
+
+FVector AOzRailTrainActor::GetBoardingLocation() const
+{
+	return OzRail::SimToUnreal(FVector(DriverEyeMetres.X - BoardingSetBack, 0.0, RailTop + BoardingHeight));
 }

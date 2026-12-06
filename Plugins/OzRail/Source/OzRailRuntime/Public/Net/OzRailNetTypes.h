@@ -37,6 +37,19 @@ struct OZRAILRUNTIME_API FOzRailVehicleNetState
 	UPROPERTY()
 	int8 Reverser = 0;
 
+	UPROPERTY()
+	bool bDoorsOpenLeft = false;
+
+	UPROPERTY()
+	bool bDoorsOpenRight = false;
+
+	/** How far open the doors are, 0 to 1, per side. */
+	UPROPERTY()
+	float DoorsLeft = 0.0f;
+
+	UPROPERTY()
+	float DoorsRight = 0.0f;
+
 	static FOzRailVehicleNetState FromSim(const FRailVehicleState& State);
 	FRailVehicleState ToSim() const;
 };
@@ -59,11 +72,18 @@ struct OZRAILRUNTIME_API FOzRailControlRequest
 	UPROPERTY()
 	int8 Reverser = 0;
 
+	UPROPERTY()
+	bool bDoorsOpenLeft = false;
+
+	UPROPERTY()
+	bool bDoorsOpenRight = false;
+
 	FRailVehicleControls ToSim() const;
 
 	bool operator==(const FOzRailControlRequest& Other) const
 	{
-		return Power == Other.Power && Brake == Other.Brake && bEmergency == Other.bEmergency && Reverser == Other.Reverser;
+		return Power == Other.Power && Brake == Other.Brake && bEmergency == Other.bEmergency && Reverser == Other.Reverser
+			&& bDoorsOpenLeft == Other.bDoorsOpenLeft && bDoorsOpenRight == Other.bDoorsOpenRight;
 	}
 	bool operator!=(const FOzRailControlRequest& Other) const { return !(*this == Other); }
 };

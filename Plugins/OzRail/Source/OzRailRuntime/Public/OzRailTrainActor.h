@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Net/OzRailNetTypes.h"
+#include "OzRailVehicleModel.h"
 #include "Vehicle/RailVehicle.h"
 #include "OzRailTrainActor.generated.h"
 
@@ -39,37 +40,61 @@ public:
 	double StartDistanceMetres = 30.0;
 
 	/**
-	 * The vehicle's model. Fitted automatically: laid along the track, centred
-	 * on the vehicle, wheels on the rail, and scaled to the vehicle's length if
-	 * it was imported at the wrong scale. If unset or missing, a box stands in.
-	 * Set before BeginPlay; replicated so clients show the same model.
+	 * The vehicle's model: body and door leaves. Fitted automatically: laid
+	 * along the track, centred on the vehicle, wheels on the rail, and scaled
+	 * to the vehicle's length if it was imported at the wrong scale. If unset
+	 * or missing, a box stands in. Set before BeginPlay; replicated so clients
+	 * show the same model.
 	 */
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Appearance")
-	TSoftObjectPtr<UStaticMesh> BodyMesh;
+	TSoftObjectPtr<UOzRailVehicleModel> Model;
 
 	/** Turns the model end for end, if it was built facing backwards. */
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Appearance")
 	bool bReverseBodyMesh = false;
 
 	/**
-	 * Host only: passes a control request to this vehicle in the sim.
-	 *
-	 * One player drives each vehicle. The first to send a request while the
-	 * driver's seat is empty takes it; requests from anyone else are ignored.
-	 * Returns whether the request was applied.
+	 * The driver's eye position, in metres from the vehicle's centre at rail-top
+	 * height: X forward, Y left, Z up. Depends on the model, so set per vehicle.
+	 * Set before BeginPlay.
+	 */
+	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Cab")
+	FVector DriverEyeMetres = FVector(20.15, 0.0, 2.3);
+
+	/** Seat 0 is the driver's; seat 1 is beside and behind it, for a second player. */
+	static constexpr int32 NumSeats = 2;
+
+	/** Where a seated player's eyes are, relative to this actor. */
+	FTransform GetSeatEyeTransform(int32 Seat) const;
+
+	/** Where a player joining the game is put, relative to this actor: in the saloon, behind the cab. */
+	FVector GetBoardingLocation() const;
+
+	/** The free seat whose eye position is nearest WorldLocation, within MaxDistance (cm); else INDEX_NONE. */
+	int32 FindFreeSeatNear(const FVector& WorldLocation, double MaxDistance) const;
+
+	/** Host only. Puts Pawn in Seat if it is free. */
+	bool TrySit(APawn* Pawn, int32 Seat);
+
+	/** Host only. Takes Pawn out of whichever seat it is in. */
+	void Stand(APawn* Pawn);
+
+	/** Who is in Seat, or null. Replicated, so every player knows. */
+	APawn* GetSeatOccupant(int32 Seat) const;
+	int32 GetSeatOf(const APawn* Pawn) const;
+	APawn* GetDriver() const { return GetSeatOccupant(0); }
+
+	/**
+	 * Host only: passes a control request to this vehicle in the sim. Only the
+	 * player in the driver's seat can drive; requests from anyone else are
+	 * ignored. Returns whether the request was applied.
 	 */
 	bool RequestControls(const FOzRailControlRequest& Request, const APawn* Requester);
-
-	/** Whoever is in the driver's seat, or null. Replicated, so every player knows. */
-	APawn* GetDriver() const;
 
 	/** Latest state: from the sim on the host, as replicated on clients. */
 	const FOzRailVehicleNetState& GetVehicleState() const { return VehicleState; }
 
 	const FRailVehicleSpec& GetSpec() const { return Spec; }
-
-	/** Where a player sits, relative to this actor. Seat 0 is the driver's. */
-	FTransform GetCabSeatTransform(int32 Seat) const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -83,8 +108,11 @@ private:
 
 	void UpdateTransform();
 
-	/** Puts BodyMesh on the Body component, or the placeholder box if there is none. */
-	void ApplyBodyMesh();
+	/** Sets up the Body component and door leaves from Model, or the placeholder box if there is none. */
+	void ApplyModel();
+
+	/** Moves the door leaves to match how far open each side's doors are. */
+	void UpdateDoors();
 
 	UFUNCTION()
 	void OnRep_VehicleState();
@@ -92,11 +120,20 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "OzRail")
 	TObjectPtr<UStaticMeshComponent> Body;
 
+	/** One per door leaf in Model, attached to Body. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> DoorLeaves;
+
+	/** For each of DoorLeaves: how it opens, and which side of the vehicle it is on. */
+	TArray<FOzRailDoorLeafModel> DoorLeafModels;
+	TArray<ERailSide> DoorLeafSides;
+
 	UPROPERTY(ReplicatedUsing = OnRep_VehicleState)
 	FOzRailVehicleNetState VehicleState;
 
+	/** NumSeats entries; null where a seat is empty. */
 	UPROPERTY(Replicated)
-	TObjectPtr<APawn> Driver;
+	TArray<TObjectPtr<APawn>> SeatOccupants;
 
 	/** What is drawn. The sim's state on the host; extrapolated from VehicleState on clients. */
 	FRailVehicleState DisplayState;

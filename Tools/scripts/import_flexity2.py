@@ -1,39 +1,281 @@
-"""Imports the Flexity 2 tram model into /Game/ThirdParty/Flexity2/SM_Flexity2.
+"""Imports the Flexity 2 tram model as /Game/ThirdParty/Flexity2/DA_Flexity2.
 
 The model is third-party and is not in the repo. Each developer downloads it
 for themselves (see SourceArt/README.md), extracts it anywhere under
-SourceArt/ThirdParty/Flexity2/, and runs this from the project root:
+SourceArt/ThirdParty/Flexity2/, closes the editor, and runs:
 
-    "C:/Program Files/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe" OzTrains.uproject
-        -run=pythonscript -script="Tools/scripts/import_flexity2.py"
-        -EnablePlugins=PythonScriptPlugin -unattended -nopause
+    powershell -File Tools/scripts/import_flexity2.ps1
 
-It imports one combined static mesh with its materials and textures. The
-model's door animation is skipped for now. Running it again replaces the
-previous import. AOzRailTrainActor fits the mesh to the track itself, so the
-model's scale and orientation do not need fixing here.
+That runs this script twice, once per stage (OZ_IMPORT_STAGE=body, then
+doors), because Interchange only imports once per scripted editor session.
+
+What it makes, all under /Game/ThirdParty/Flexity2:
+
+- SM_Flexity2: everything that does not move, with real openings where the
+  doors are, and per-polygon collision so players can walk inside.
+- Doors/: one mesh per door part (panel or window), modelled in place in the
+  body's space.
+- DA_Flexity2: a UOzRailVehicleModel naming the body and each door part with
+  the path it follows as it opens.
+
+The opening paths come from the model's own door animation, which only
+animates one side; the other side's leaves mirror their opposite numbers.
+Door support needs the glTF download; from another format only the body is
+imported, doors shut. Running it again replaces the previous import.
+AOzRailTrainActor fits the model to the track itself, so its scale and
+orientation do not need fixing here.
 """
 
+import copy
+import itertools
+import json
 import os
+import struct
 
 import unreal
 
 SOURCE_DIR = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "SourceArt", "ThirdParty", "Flexity2")
+SPLIT_DIR = os.path.join(SOURCE_DIR, "_split")
 DESTINATION = "/Game/ThirdParty/Flexity2"
+DOOR_DESTINATION = f"{DESTINATION}/Doors"
 MESH_NAME = "SM_Flexity2"
+MODEL_NAME = "DA_Flexity2"
 
-# In order of preference. glTF carries PBR materials most faithfully.
-EXTENSIONS = (".glb", ".gltf", ".fbx", ".obj")
+# In order of preference. glTF carries PBR materials most faithfully, and is
+# the only one whose door animation this reads.
+EXTENSIONS = (".gltf", ".glb", ".fbx", ".obj")
 
 # Material slots whose geometry is not part of the tram. The Sketchfab model
 # has a "Please read" note from its creator lying on the ground beside it;
 # read it in the download, but keep it out of the game.
 EXCLUDED_SLOTS = ("Please_Read",)
 
+# Points sampled along each leaf's opening path.
+PATH_SAMPLES = 16
+
+
+# ---------------------------------------------------------------------------
+# Reading the glTF: structure and numbers only.
+
+def _qmul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+
+
+def _qrot(q, v):
+    x, y, z, w = q
+    vx, vy, vz = v
+    tx, ty, tz = 2 * (y * vz - z * vy), 2 * (z * vx - x * vz), 2 * (x * vy - y * vx)
+    return (vx + w * tx + (y * tz - z * ty), vy + w * ty + (z * tx - x * tz), vz + w * tz + (x * ty - y * tx))
+
+
+def _decompose(m):
+    """A column-major glTF matrix as (translation, rotation quaternion, scale). Assumes no shear."""
+    columns = [m[0:3], m[4:7], m[8:11]]
+    scale = [sum(c * c for c in col) ** 0.5 for col in columns]
+    r = [[columns[j][i] / scale[j] for j in range(3)] for i in range(3)]  # r[row][col]
+    trace = r[0][0] + r[1][1] + r[2][2]
+    if trace > 0:
+        k = 0.5 / (trace + 1.0) ** 0.5
+        q = ((r[2][1] - r[1][2]) * k, (r[0][2] - r[2][0]) * k, (r[1][0] - r[0][1]) * k, 0.25 / k)
+    elif r[0][0] > r[1][1] and r[0][0] > r[2][2]:
+        k = 2.0 * (1.0 + r[0][0] - r[1][1] - r[2][2]) ** 0.5
+        q = (0.25 * k, (r[0][1] + r[1][0]) / k, (r[0][2] + r[2][0]) / k, (r[2][1] - r[1][2]) / k)
+    elif r[1][1] > r[2][2]:
+        k = 2.0 * (1.0 + r[1][1] - r[0][0] - r[2][2]) ** 0.5
+        q = ((r[0][1] + r[1][0]) / k, 0.25 * k, (r[1][2] + r[2][1]) / k, (r[0][2] - r[2][0]) / k)
+    else:
+        k = 2.0 * (1.0 + r[2][2] - r[0][0] - r[1][1]) ** 0.5
+        q = ((r[0][2] + r[2][0]) / k, (r[1][2] + r[2][1]) / k, 0.25 * k, (r[1][0] - r[0][1]) / k)
+    return (tuple(m[12:15]), q, tuple(scale))
+
+
+class Gltf:
+    def __init__(self, path):
+        self.path = path
+        self.json = json.load(open(path, encoding="utf-8"))
+        buffer = self.json["buffers"][0]
+        self.bin = open(os.path.join(os.path.dirname(path), buffer["uri"]), "rb").read()
+        self.nodes = self.json["nodes"]
+        self.parent = {c: i for i, n in enumerate(self.nodes) for c in n.get("children", [])}
+        self._world = {}
+
+    def world(self, i):
+        """(translation, rotation, scale) of node i in the scene."""
+        if i not in self._world:
+            n = self.nodes[i]
+            if "matrix" in n:
+                t, r, s = _decompose(n["matrix"])
+            else:
+                t, r, s = tuple(n.get("translation", (0, 0, 0))), tuple(n.get("rotation", (0, 0, 0, 1))), tuple(n.get("scale", (1, 1, 1)))
+            if i in self.parent:
+                pt, pr, ps = self.world(self.parent[i])
+                rt = _qrot(pr, (t[0] * ps[0], t[1] * ps[1], t[2] * ps[2]))
+                self._world[i] = ((pt[0] + rt[0], pt[1] + rt[1], pt[2] + rt[2]), _qmul(pr, r), (ps[0] * s[0], ps[1] * s[1], ps[2] * s[2]))
+            else:
+                self._world[i] = (t, r, s)
+        return self._world[i]
+
+    def to_world(self, i, p):
+        t, r, s = self.world(i)
+        v = _qrot(r, (p[0] * s[0], p[1] * s[1], p[2] * s[2]))
+        return (v[0] + t[0], v[1] + t[1], v[2] + t[2])
+
+    def parent_delta_to_world(self, i, d):
+        """A change in node i's local translation, as a change in the scene."""
+        if i not in self.parent:
+            return d
+        _t, r, s = self.world(self.parent[i])
+        return _qrot(r, (d[0] * s[0], d[1] * s[1], d[2] * s[2]))
+
+    def descendants_with_mesh(self, i):
+        found = [i] if "mesh" in self.nodes[i] else []
+        for c in self.nodes[i].get("children", []):
+            found += self.descendants_with_mesh(c)
+        return found
+
+    def bounds(self, node_indices):
+        points = []
+        for i in node_indices:
+            for primitive in self.json["meshes"][self.nodes[i]["mesh"]]["primitives"]:
+                accessor = self.json["accessors"][primitive["attributes"]["POSITION"]]
+                lo, hi = accessor["min"], accessor["max"]
+                points += [self.to_world(i, (x, y, z)) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+        lo = [min(p[k] for p in points) for k in range(3)]
+        hi = [max(p[k] for p in points) for k in range(3)]
+        return lo, hi
+
+    def _read(self, accessor_index, index, components):
+        accessor = self.json["accessors"][accessor_index]
+        if accessor["componentType"] != 5126:
+            raise RuntimeError("Only float animation data is supported.")
+        view = self.json["bufferViews"][accessor["bufferView"]]
+        stride = view.get("byteStride", 4 * components)
+        offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0) + index * stride
+        return struct.unpack_from(f"<{components}f", self.bin, offset)
+
+    def translation_track(self, node):
+        """[(time, local translation)] for node from the first animation, or None."""
+        for animation in self.json.get("animations", [])[:1]:
+            for channel in animation["channels"]:
+                if channel["target"].get("node") == node and channel["target"]["path"] == "translation":
+                    sampler = animation["samplers"][channel["sampler"]]
+                    count = self.json["accessors"][sampler["input"]]["count"]
+                    cubic = sampler.get("interpolation", "LINEAR") == "CUBICSPLINE"
+                    return [(self._read(sampler["input"], k, 1)[0],
+                             self._read(sampler["output"], 3 * k + 1 if cubic else k, 3)) for k in range(count)]
+        return None
+
+
+def _sample(track, time):
+    if time <= track[0][0]:
+        return track[0][1]
+    for (t0, v0), (t1, v1) in zip(track, track[1:]):
+        if t0 <= time <= t1:
+            a = 0.0 if t1 == t0 else (time - t0) / (t1 - t0)
+            return tuple(v0[k] + (v1[k] - v0[k]) * a for k in range(3))
+    return track[-1][1]
+
+
+def find_door_leaves(gltf):
+    """Door leaves, each its panel and window, with its opening path in scene space (metres)."""
+    door_nodes = [i for i, n in enumerate(gltf.nodes) if "door" in n.get("name", "").lower() and "mesh" not in n]
+    # Only the outermost door nodes: a door node inside another belongs to it.
+    door_nodes = [i for i in door_nodes if not any(a in door_nodes for a in _ancestors(gltf, i))]
+
+    parts = []
+    for i in door_nodes:
+        meshes = gltf.descendants_with_mesh(i)
+        if not meshes:
+            continue
+        lo, hi = gltf.bounds(meshes)
+        parts.append({"node": i, "meshes": meshes, "centre": [(lo[k] + hi[k]) / 2 for k in range(3)]})
+
+    # Panel and window of one leaf sit together; group them.
+    leaves = []
+    for part in parts:
+        for leaf in leaves:
+            if all(abs(leaf["centre"][k] - part["centre"][k]) < 0.15 for k in range(3)):
+                leaf["parts"].append(part)
+                break
+        else:
+            leaves.append({"centre": part["centre"], "parts": [part]})
+    for leaf in leaves:
+        leaf["meshes"] = [m for p in leaf["parts"] for m in p["meshes"]]
+        lo, hi = gltf.bounds(leaf["meshes"])
+        leaf["centre"] = [(lo[k] + hi[k]) / 2 for k in range(3)]
+
+    # The side axis is the horizontal one along which every leaf sits about the
+    # same distance out; the length axis is the other. glTF is Y up.
+    side_axis = min((0, 2), key=lambda k: max(abs(l["centre"][k]) for l in leaves) - min(abs(l["centre"][k]) for l in leaves))
+    length_axis = 2 if side_axis == 0 else 0
+
+    # Opening paths from the animation, for the leaves that have one.
+    for leaf in leaves:
+        leaf["path"] = None
+        for part in leaf["parts"]:
+            track = gltf.translation_track(part["node"])
+            if not track:
+                continue
+            start = track[0][1]
+            deltas = [(t, gltf.parent_delta_to_world(part["node"], tuple(v[k] - start[k] for k in range(3)))) for t, v in track]
+            furthest = max(abs(d[length_axis]) for _t, d in deltas)
+            if furthest < 1e-4:
+                continue
+            open_time = next(t for t, d in deltas if abs(d[length_axis]) >= 0.999 * furthest)
+            times = [open_time * s / (PATH_SAMPLES - 1) for s in range(PATH_SAMPLES)]
+            leaf["path"] = [gltf.parent_delta_to_world(part["node"], tuple(_sample(track, t)[k] - start[k] for k in range(3))) for t in times]
+            leaf["open_seconds"] = open_time
+            break
+
+    # The rest mirror the leaf opposite them: same slide, push out the other way.
+    for leaf in leaves:
+        if leaf["path"] is not None:
+            continue
+        opposite = [o for o in leaves if o["path"] is not None
+                    and abs(o["centre"][length_axis] - leaf["centre"][length_axis]) < 0.1
+                    and o["centre"][side_axis] * leaf["centre"][side_axis] < 0]
+        if opposite:
+            leaf["path"] = [tuple(-d[k] if k == side_axis else d[k] for k in range(3)) for d in opposite[0]["path"]]
+        else:
+            unreal.log_warning(f"Door leaf at {leaf['centre']} has no animation and nothing opposite to copy; it will not open.")
+            leaf["path"] = [(0.0, 0.0, 0.0)]
+
+    leaves.sort(key=lambda l: (l["centre"][length_axis], l["centre"][side_axis]))
+    return leaves
+
+
+def _ancestors(gltf, i):
+    while i in gltf.parent:
+        i = gltf.parent[i]
+        yield i
+
+
+def write_variant(gltf, keep_meshes, name):
+    """A copy of the glTF showing only the meshes of keep_meshes, without animation, in SPLIT_DIR."""
+    data = copy.deepcopy(gltf.json)
+    for i, node in enumerate(data["nodes"]):
+        if "mesh" in node and i not in keep_meshes:
+            del node["mesh"]
+    data.pop("animations", None)
+    for item in data.get("buffers", []) + data.get("images", []):
+        if "uri" in item and not item["uri"].startswith("data:"):
+            item["uri"] = "../" + item["uri"]
+    os.makedirs(SPLIT_DIR, exist_ok=True)
+    path = os.path.join(SPLIT_DIR, name)
+    json.dump(data, open(path, "w", encoding="utf-8"))
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Importing into Unreal.
 
 def find_source():
     found = {}
-    for root, _dirs, files in os.walk(SOURCE_DIR):
+    for root, dirs, files in os.walk(SOURCE_DIR):
+        dirs[:] = [d for d in dirs if os.path.join(root, d) != SPLIT_DIR]
         for name in files:
             ext = os.path.splitext(name)[1].lower()
             if ext in EXTENSIONS:
@@ -46,19 +288,59 @@ def find_source():
     return None
 
 
-def make_pipeline():
+def _set(obj, name, value):
+    try:
+        obj.set_editor_property(name, value)
+    except Exception as error:  # Property names move between engine versions.
+        unreal.log_warning(f"Could not set {name} on {obj.get_name()}: {error}")
+
+
+def make_pipeline(combine, with_materials):
     pipeline = unreal.InterchangeGenericAssetsPipeline()
 
     meshes = pipeline.get_editor_property("common_meshes_properties")
-    meshes.set_editor_property("force_all_mesh_as_type", unreal.InterchangeForceMeshType.IFMT_STATIC_MESH)
+    _set(meshes, "force_all_mesh_as_type", unreal.InterchangeForceMeshType.IFMT_STATIC_MESH)
+    _set(meshes, "bake_meshes", True)
 
     mesh_pipeline = pipeline.get_editor_property("mesh_pipeline")
-    mesh_pipeline.set_editor_property("import_static_meshes", True)
-    mesh_pipeline.set_editor_property("import_skeletal_meshes", False)
-    mesh_pipeline.set_editor_property("combine_static_meshes_behavior", unreal.InterchangeCombineStaticMeshesBehavior.VISIBLE_ONLY)
+    _set(mesh_pipeline, "import_static_meshes", True)
+    _set(mesh_pipeline, "import_skeletal_meshes", False)
+    _set(mesh_pipeline, "combine_static_meshes_behavior",
+         unreal.InterchangeCombineStaticMeshesBehavior.VISIBLE_ONLY if combine else unreal.InterchangeCombineStaticMeshesBehavior.DO_NOT_COMBINE)
 
-    pipeline.get_editor_property("animation_pipeline").set_editor_property("import_animations", False)
+    _set(pipeline.get_editor_property("animation_pipeline"), "import_animations", False)
+
+    if not with_materials:
+        material_pipeline = pipeline.get_editor_property("material_pipeline")
+        _set(material_pipeline, "import_materials", False)
+        _set(material_pipeline.get_editor_property("texture_pipeline"), "import_textures", False)
     return pipeline
+
+
+def import_meshes(path, destination, combine, with_materials=True):
+    """Imports path into destination; returns the static meshes it made."""
+    pipeline = make_pipeline(combine, with_materials)
+    params = unreal.ImportAssetParameters()
+    params.set_editor_property("is_automated", True)
+    params.set_editor_property("replace_existing", True)
+    params.get_editor_property("override_pipelines").append(unreal.SoftObjectPath(pipeline.get_path_name()))
+
+    manager = unreal.InterchangeManager.get_interchange_manager_scripted()
+    manager.import_asset(destination, unreal.InterchangeManager.create_source_data(path), params)
+    manager.wait_until_all_tasks_done(True)
+
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    meshes = [unreal.EditorAssetLibrary.load_asset(str(a.package_name)) for a in registry.get_assets_by_path(destination, recursive=False)
+              if a.asset_class_path.asset_name == "StaticMesh"]
+    if not meshes:
+        raise RuntimeError(f"Importing {path} made no static mesh. Interchange only imports once per scripted "
+                           "session: run this through import_flexity2.ps1, not directly.")
+    return meshes
+
+
+def _size(mesh):
+    box = mesh.get_bounding_box()
+    return box.max.distance(box.min)
 
 
 def remove_excluded_geometry(mesh):
@@ -80,29 +362,182 @@ def remove_excluded_geometry(mesh):
         mesh.build_from_static_mesh_descriptions([description])
 
 
-def fix_materials():
-    """Fixes the one imported material that does not compile.
+def _sampler_for(texture):
+    if texture.get_editor_property("compression_settings") == unreal.TextureCompressionSettings.TC_NORMALMAP:
+        return unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
+    return unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if texture.get_editor_property("srgb") else unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR
+
+
+def build_opaque_material(name):
+    """A plain opaque PBR material from the glTF textures named after material `name`."""
+    library = unreal.MaterialEditingLibrary
+    material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        f"{name}_Opaque", DESTINATION, unreal.Material, unreal.MaterialFactoryNew())
+
+    def sample(suffix, y):
+        texture = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{name}_{suffix}")
+        if texture is None:
+            return None
+        node = library.create_material_expression(material, unreal.MaterialExpressionTextureSample, -400, y)
+        node.set_editor_property("texture", texture)
+        node.set_editor_property("sampler_type", _sampler_for(texture))
+        return node
+
+    base = sample("baseColor", 0)
+    if base:
+        library.connect_material_property(base, "RGB", unreal.MaterialProperty.MP_BASE_COLOR)
+    packed = sample("metallicRoughness", 250)
+    if packed:  # glTF packs roughness in green and metallic in blue.
+        library.connect_material_property(packed, "G", unreal.MaterialProperty.MP_ROUGHNESS)
+        library.connect_material_property(packed, "B", unreal.MaterialProperty.MP_METALLIC)
+    normal = sample("normal", 500)
+    if normal:
+        library.connect_material_property(normal, "RGB", unreal.MaterialProperty.MP_NORMAL)
+
+    library.recompile_material(material)
+    return material
+
+
+def fix_materials(body):
+    """Replaces the imported materials that do not compile.
 
     The interior's glass partitions come through as glTF transmission, which
-    the importer turns into a thin-translucent material without the output
-    node Unreal requires, so it fails to compile and shows the default grey.
-    It becomes ordinary opaque; those few partitions lose their see-through.
+    the importer turns into a thin-translucent material that reads scene
+    depth. That cannot be made opaque, and as translucent the whole interior
+    would cast no shadows and sort badly. It is replaced with a plain opaque
+    material from the same textures; those few partitions lose their
+    see-through.
 
     The exterior keeps the translucency the importer gives it for the windows.
     Its downside is that those parts cast no shadows.
     """
-    library = unreal.MaterialEditingLibrary
-    registry = unreal.AssetRegistryHelpers.get_asset_registry()
-    for asset in registry.get_assets_by_path(DESTINATION, recursive=True):
-        if asset.asset_class_path.asset_name != "Material":
+    for index, slot in enumerate(body.static_materials):
+        material = slot.get_editor_property("material_interface")
+        if not isinstance(material, unreal.Material):
             continue
-        material = unreal.EditorAssetLibrary.load_asset(str(asset.package_name))
         if material.get_editor_property("shading_model") != unreal.MaterialShadingModel.MSM_THIN_TRANSLUCENT:
             continue
-        material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
-        material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
-        library.recompile_material(material)
-        unreal.log(f"{material.get_name()}: thin translucent -> opaque default lit")
+        replacement = build_opaque_material(str(slot.material_slot_name))
+        body.set_material(index, replacement)
+        unreal.log(f"{slot.material_slot_name}: replaced with opaque {replacement.get_name()}")
+
+
+def use_body_materials(mesh):
+    """Door meshes are imported without materials; give them the body's, by slot name."""
+    for index, slot in enumerate(mesh.static_materials):
+        material = (unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{slot.material_slot_name}_Opaque")
+                    or unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{slot.material_slot_name}"))
+        if material is not None:
+            mesh.set_material(index, material)
+        else:
+            unreal.log_warning(f"{mesh.get_name()}: no body material named {slot.material_slot_name}")
+
+
+def walkable(mesh):
+    """Players walk in and around the tram: collide with the real polygons, not a hull."""
+    mesh.get_editor_property("body_setup").set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+    mesh.modify()
+
+
+def match_parts(gltf_centres, unreal_centres):
+    """Matches glTF parts (scene metres) to imported meshes (Unreal cm) by position.
+
+    Tries every signed axis permutation, pairs each part with the nearest mesh,
+    and keeps the permutation that fits best. Returns (mesh index per part,
+    function taking a glTF vector to Unreal).
+    """
+    best = None
+    for order in itertools.permutations(range(3)):
+        for signs in itertools.product((1, -1), repeat=3):
+            convert = lambda v, o=order, sg=signs: [100.0 * sg[k] * v[o[k]] for k in range(3)]
+            matches, worst = [], 0.0
+            for centre in gltf_centres:
+                c = convert(centre)
+                distances = [sum((c[k] - u[k]) ** 2 for k in range(3)) ** 0.5 for u in unreal_centres]
+                nearest = min(range(len(distances)), key=distances.__getitem__)
+                matches.append(nearest)
+                worst = max(worst, distances[nearest])
+            if best is None or worst < best[0]:
+                best = (worst, matches, order, signs)
+    worst, matches, order, signs = best
+    if worst > 5.0 or len(set(matches)) != len(matches):
+        raise RuntimeError(f"Could not match door parts to the imported meshes (worst {worst:.1f} cm).")
+    return matches, (lambda v: unreal.Vector(*(100.0 * signs[k] * v[order[k]] for k in range(3))))
+
+
+def centre_of(mesh):
+    box = mesh.get_bounding_box()
+    return [(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, (box.min.z + box.max.z) / 2]
+
+
+def import_body(source, gltf, leaves):
+    if unreal.EditorAssetLibrary.does_directory_exist(DESTINATION):
+        unreal.EditorAssetLibrary.delete_directory(DESTINATION)
+
+    body_source = source
+    if gltf is not None:
+        door_meshes = {m for leaf in leaves for m in leaf["meshes"]}
+        all_meshes = {i for i, n in enumerate(gltf.nodes) if "mesh" in n}
+        body_source = write_variant(gltf, all_meshes - door_meshes, "body.gltf")
+        write_variant(gltf, door_meshes, "doors.gltf")
+
+    meshes = import_meshes(body_source, DESTINATION, combine=True)
+    meshes.sort(key=_size, reverse=True)
+    if len(meshes) > 1:
+        unreal.log_warning(f"{len(meshes)} meshes imported; using the largest as the body.")
+    body_path = f"{DESTINATION}/{MESH_NAME}"
+    if not unreal.EditorAssetLibrary.rename_asset(meshes[0].get_path_name().split(".")[0], body_path):
+        raise RuntimeError(f"Could not rename {meshes[0].get_path_name()} to {body_path}")
+    body = unreal.EditorAssetLibrary.load_asset(body_path)
+
+    remove_excluded_geometry(body)
+    fix_materials(body)
+    walkable(body)
+
+    # The model asset, body only; the doors stage adds the doors.
+    model = unreal.AssetToolsHelpers.get_asset_tools().create_asset(MODEL_NAME, DESTINATION, unreal.OzRailVehicleModel, unreal.DataAssetFactory())
+    model.set_editor_property("body", body)
+    unreal.EditorAssetLibrary.save_directory(DESTINATION)
+
+    size = body.get_bounding_box().max - body.get_bounding_box().min
+    unreal.log(f"Imported {body_path}: {size.x / 100:.1f} x {size.y / 100:.1f} x {size.z / 100:.1f} m")
+    if min(size.x, size.y) > 400.0:
+        unreal.log_warning("The body is over 4 m wide: something besides the tram is in it, "
+                           "and the tram will not sit centred on the track.")
+
+
+def import_doors(gltf, leaves):
+    if unreal.EditorAssetLibrary.does_directory_exist(DOOR_DESTINATION):
+        unreal.EditorAssetLibrary.delete_directory(DOOR_DESTINATION)
+
+    meshes = import_meshes(os.path.join(SPLIT_DIR, "doors.gltf"), DOOR_DESTINATION, combine=False, with_materials=False)
+
+    # Each door part (a panel or a window) moves with its leaf.
+    parts = [(m, leaf) for leaf in leaves for m in leaf["meshes"]]
+    gltf_centres = []
+    for node, _leaf in parts:
+        lo, hi = gltf.bounds([node])
+        gltf_centres.append([(lo[k] + hi[k]) / 2 for k in range(3)])
+    matches, to_unreal = match_parts(gltf_centres, [centre_of(m) for m in meshes])
+
+    entries = []
+    for (node, leaf), mesh_index in zip(parts, matches):
+        mesh = meshes[mesh_index]
+        use_body_materials(mesh)
+        walkable(mesh)
+        entry = unreal.OzRailDoorLeafModel()
+        entry.set_editor_property("mesh", mesh)
+        entry.set_editor_property("open_path", [to_unreal(d) for d in leaf["path"]])
+        entries.append(entry)
+
+    model = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{MODEL_NAME}")
+    if model is None:
+        raise RuntimeError("Run the body stage first.")
+    model.set_editor_property("door_leaves", entries)
+    unreal.EditorAssetLibrary.save_directory(DESTINATION)
+
+    last = entries[0].get_editor_property("open_path")[-1]
+    unreal.log(f"Imported {len(entries)} door parts for {len(leaves)} leaves; part 1 opens to ({last.x:.1f}, {last.y:.1f}, {last.z:.1f}) cm")
 
 
 def main():
@@ -111,54 +546,25 @@ def main():
         raise RuntimeError(
             f"No {'/'.join(EXTENSIONS)} file under {SOURCE_DIR}. "
             "Download the model (see SourceArt/README.md) and extract it there.")
-    unreal.log(f"Importing {source}")
 
-    if unreal.EditorAssetLibrary.does_directory_exist(DESTINATION):
-        unreal.EditorAssetLibrary.delete_directory(DESTINATION)
+    stage = os.environ.get("OZ_IMPORT_STAGE", "body")
+    unreal.log(f"Importing {source}, stage {stage}")
 
-    pipeline = make_pipeline()
-    params = unreal.ImportAssetParameters()
-    params.set_editor_property("is_automated", True)
-    params.set_editor_property("replace_existing", True)
-    params.get_editor_property("override_pipelines").append(unreal.SoftObjectPath(pipeline.get_path_name()))
+    gltf, leaves = None, []
+    if source.lower().endswith(".gltf"):
+        gltf = Gltf(source)
+        leaves = find_door_leaves(gltf)
+        unreal.log(f"Found {len(leaves)} door leaves; opening takes {max((l.get('open_seconds', 0) for l in leaves), default=0):.2f} s in the model")
+    else:
+        unreal.log_warning("Not a .gltf: importing the body only, doors shut.")
 
-    manager = unreal.InterchangeManager.get_interchange_manager_scripted()
-    source_data = unreal.InterchangeManager.create_source_data(source)
-    if not manager.import_asset(DESTINATION, source_data, params):
-        raise RuntimeError("Interchange refused the import; see the log above.")
-    manager.wait_until_all_tasks_done(True)
-
-    registry = unreal.AssetRegistryHelpers.get_asset_registry()
-    meshes = [a for a in registry.get_assets_by_path(DESTINATION, recursive=True)
-              if a.asset_class_path.asset_name == "StaticMesh"]
-    if not meshes:
-        raise RuntimeError(f"The import made no static mesh under {DESTINATION}.")
-
-    # Combining should leave one mesh. If not, keep the biggest as the body.
-    def size_of(asset_data):
-        mesh = unreal.EditorAssetLibrary.load_asset(str(asset_data.package_name))
-        return mesh.get_bounding_box().max.distance(mesh.get_bounding_box().min)
-
-    meshes.sort(key=size_of, reverse=True)
-    if len(meshes) > 1:
-        unreal.log_warning(f"{len(meshes)} meshes imported; using the largest as the body.")
-
-    body_path = str(meshes[0].package_name)
-    wanted_path = f"{DESTINATION}/{MESH_NAME}"
-    if body_path != wanted_path:
-        if not unreal.EditorAssetLibrary.rename_asset(body_path, wanted_path):
-            raise RuntimeError(f"Could not rename {body_path} to {wanted_path}")
-
-    mesh = unreal.EditorAssetLibrary.load_asset(wanted_path)
-    remove_excluded_geometry(mesh)
-    fix_materials()
-    unreal.EditorAssetLibrary.save_directory(DESTINATION)
-
-    size = mesh.get_bounding_box().max - mesh.get_bounding_box().min
-    unreal.log(f"Imported {wanted_path}: {size.x / 100:.1f} x {size.y / 100:.1f} x {size.z / 100:.1f} m")
-    if min(size.x, size.y) > 400.0:
-        unreal.log_warning("The mesh is over 4 m wide: something besides the tram is in it, "
-                           "and the tram will not sit centred on the track.")
+    if stage == "body":
+        import_body(source, gltf, leaves)
+    elif stage == "doors":
+        if leaves:
+            import_doors(gltf, leaves)
+    else:
+        raise RuntimeError(f"Unknown OZ_IMPORT_STAGE {stage}")
 
 
 main()

@@ -4,13 +4,12 @@
 #include "EngineUtils.h"
 #include "OzRailTestTrack.h"
 #include "OzRailTrainActor.h"
-#include "OzTrainsCabPawn.h"
+#include "OzTrainsCharacter.h"
 #include "OzTrainsHUD.h"
-#include "Engine/StaticMesh.h"
 
 AOzTrainsGameMode::AOzTrainsGameMode()
 {
-	DefaultPawnClass = AOzTrainsCabPawn::StaticClass();
+	DefaultPawnClass = AOzTrainsCharacter::StaticClass();
 	HUDClass = AOzTrainsHUD::StaticClass();
 }
 
@@ -32,7 +31,11 @@ void AOzTrainsGameMode::StartPlay()
 			if (AOzRailTrainActor* Train = World->SpawnActor<AOzRailTrainActor>(AOzRailTrainActor::StaticClass(), FTransform::Identity, Params))
 			{
 				Train->StartEdge = StartEdge;
-				Train->BodyMesh = TSoftObjectPtr<UStaticMesh>(TestTrainMesh);
+				Train->Model = TSoftObjectPtr<UOzRailVehicleModel>(TestTrainModel);
+				if (!TestTrainDriverEye.IsZero())
+				{
+					Train->DriverEyeMetres = TestTrainDriverEye;
+				}
 				Train->FinishSpawning(FTransform::Identity);
 			}
 		}

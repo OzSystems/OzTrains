@@ -19,6 +19,13 @@ namespace
 	constexpr double SleeperHeight = 0.15;
 	constexpr double RailHeight = 0.15;
 
+	// The platform: level with a low-floor tram's floor (rail top plus about
+	// 0.4 m), its edge clear of the tram's side, beside the tram's start.
+	constexpr double PlatformTop = SleeperHeight + RailHeight + 0.4;
+	constexpr double PlatformEdgeFromCentre = 1.55;
+	constexpr double PlatformWidth = 3.5;
+	constexpr double PlatformLength = 60.0;
+
 	/** The engine's basic cube is 1 m on each side, so its scale is its size in metres. */
 	FTransform BoxTransform(const FVector& SimCentre, const FVector& SimDirection, const FVector& SizeMetres)
 	{
@@ -79,6 +86,12 @@ AOzRailTestTrack::AOzRailTestTrack()
 	Sleepers->SetMaterial(0, ShapeMaterial.Object);
 	Sleepers->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	MakeAbsolute(Sleepers);
+
+	Platform = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Platform"));
+	Platform->SetupAttachment(RootComponent);
+	Platform->SetStaticMesh(CubeMesh.Object);
+	Platform->SetMaterial(0, ShapeMaterial.Object);
+	MakeAbsolute(Platform);
 }
 
 void AOzRailTestTrack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -125,6 +138,15 @@ void AOzRailTestTrack::BuildVisuals(FRailEdgeId FirstBuiltEdge, FRailEdgeId EndB
 	Tint(Ground, FLinearColor(0.16f, 0.22f, 0.12f));
 	Tint(Rails, FLinearColor(0.25f, 0.23f, 0.22f));
 	Tint(Sleepers, FLinearColor(0.35f, 0.33f, 0.30f));
+	Tint(Platform, FLinearColor(0.55f, 0.55f, 0.52f));
+
+	// South of the southern straight, from its west end: the tram starts here
+	// heading east, so this is on its right.
+	const FVector PlatformCentre(
+		-0.5 * StraightLengthMetres + 0.5 * PlatformLength,
+		-RadiusMetres - PlatformEdgeFromCentre - 0.5 * PlatformWidth,
+		0.5 * PlatformTop);
+	Platform->SetWorldTransform(BoxTransform(PlatformCentre, FVector(1.0, 0.0, 0.0), FVector(PlatformLength, PlatformWidth, PlatformTop)));
 
 	TArray<FTransform> RailInstances;
 	TArray<FTransform> SleeperInstances;

@@ -1,0 +1,356 @@
+#include "OzTrainsCharacter.h"
+
+#include "Camera/CameraComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "EngineUtils.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "Net/UnrealNetwork.h"
+#include "OzRailCoordinates.h"
+#include "OzRailLog.h"
+#include "OzRailTrainActor.h"
+#include "Vehicle/RailVehicle.h"
+
+namespace
+{
+	/** How close the player's eyes must be to a seat's eye position to sit in it, in cm. */
+	constexpr double SeatReach = 200.0;
+
+	/** On standing up, the player steps this far back from the seat, in metres. */
+	constexpr double StandUpStepBack = 0.8;
+
+	/** How fast the master controller moves while its key is held, full range per second. */
+	constexpr float LeverRate = 0.6f;
+
+	/** Requests are sent in steps of this size, so holding a key sends a handful, not one a frame. */
+	constexpr float LeverStep = 0.05f;
+
+	/** Mouse to degrees. The player controller scales this again by its legacy 2.5. */
+	constexpr float LookScale = 1.0f;
+
+	/** How fast the seat nudge keys move the seat, in metres per second. */
+	constexpr double NudgeRate = 0.5;
+}
+
+AOzTrainsCharacter::AOzTrainsCharacter()
+{
+	PrimaryActorTick.bCanEverTick = true;
+
+	// Narrow enough for a tram aisle.
+	GetCapsuleComponent()->InitCapsuleSize(25.0f, 88.0f);
+	BaseEyeHeight = 70.0f;
+
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	Movement->MaxWalkSpeed = 250.0f;
+	Movement->JumpZVelocity = 350.0f;
+	Movement->MaxStepHeight = 30.0f;
+
+	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
+	Camera->SetupAttachment(GetCapsuleComponent());
+	Camera->SetRelativeLocation(FVector(0.0, 0.0, BaseEyeHeight));
+	Camera->bUsePawnControlRotation = true;
+	Camera->SetFieldOfView(85.0f);
+}
+
+void AOzTrainsCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+
+	DOREPLIFETIME(AOzTrainsCharacter, Seat);
+}
+
+bool AOzTrainsCharacter::IsDriving() const
+{
+	return Seat == 0 && Train.IsValid() && Train->GetDriver() == this;
+}
+
+int32 AOzTrainsCharacter::GetSeatInReach() const
+{
+	return Seat == INDEX_NONE && Train.IsValid() ? Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach) : INDEX_NONE;
+}
+
+void AOzTrainsCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	FindTrain();
+	if (HasAuthority())
+	{
+		BoardOnce();
+	}
+
+	APlayerController* PlayerController = Cast<APlayerController>(GetController());
+	if (PlayerController == nullptr || !IsLocallyControlled())
+	{
+		return;
+	}
+
+	if (PlayerController->WasInputKeyJustPressed(EKeys::F))
+	{
+		ServerToggleSeat();
+	}
+
+	if (Seat == INDEX_NONE)
+	{
+		ReadWalkingInput(PlayerController);
+	}
+	else
+	{
+		ReadSeatedInput(PlayerController, DeltaSeconds);
+		if (IsDriving())
+		{
+			ReadDrivingInput(PlayerController, DeltaSeconds);
+			SendControlsIfChanged();
+		}
+	}
+}
+
+void AOzTrainsCharacter::FindTrain()
+{
+	if (Train.IsValid())
+	{
+		return;
+	}
+
+	// One train for now. Choosing between trains comes with the lobby.
+	for (TActorIterator<AOzRailTrainActor> It(GetWorld()); It; ++It)
+	{
+		Train = *It;
+
+		// Stand on the train where it is this frame, not where it was last frame.
+		GetCharacterMovement()->AddTickPrerequisiteActor(*It);
+		ApplySeat();
+		return;
+	}
+}
+
+void AOzTrainsCharacter::BoardOnce()
+{
+	// A player joining is put in the saloon, once the train is on the track.
+	if (bBoarded || !Train.IsValid() || Train->IsHidden())
+	{
+		return;
+	}
+	bBoarded = true;
+
+	const FTransform TrainTransform = Train->GetActorTransform();
+	const FRotator Facing(0.0, TrainTransform.Rotator().Yaw, 0.0);
+	TeleportTo(TrainTransform.TransformPosition(Train->GetBoardingLocation()), Facing);
+
+	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+	{
+		PlayerController->ClientSetRotation(Facing);
+	}
+	UE_LOG(LogOzRail, Log, TEXT("%s boarded %s"), *GetName(), *Train->GetName());
+}
+
+void AOzTrainsCharacter::ServerToggleSeat_Implementation()
+{
+	if (!Train.IsValid())
+	{
+		return;
+	}
+
+	if (Seat != INDEX_NONE)
+	{
+		Train->Stand(this);
+		Seat = INDEX_NONE;
+	}
+	else
+	{
+		const int32 Wanted = Train->FindFreeSeatNear(Camera->GetComponentLocation(), SeatReach);
+		if (Wanted != INDEX_NONE && Train->TrySit(this, Wanted))
+		{
+			Seat = Wanted;
+		}
+	}
+	ApplySeat();
+}
+
+void AOzTrainsCharacter::OnRep_Seat()
+{
+	ApplySeat();
+}
+
+FVector AOzTrainsCharacter::SeatedRelativeLocation() const
+{
+	// The actor sits so that the camera, BaseEyeHeight above it, is at the seat's eye position.
+	return Train->GetSeatEyeTransform(Seat).GetLocation() + OzRail::SimToUnreal(SeatNudge) - FVector(0.0, 0.0, BaseEyeHeight);
+}
+
+void AOzTrainsCharacter::ApplySeat()
+{
+	if (Seat == AppliedSeat || !Train.IsValid())
+	{
+		return;
+	}
+	AppliedSeat = Seat;
+
+	UCharacterMovementComponent* Movement = GetCharacterMovement();
+	if (Seat != INDEX_NONE)
+	{
+		// Fixed in the seat: no walking, no collision, turning with the train.
+		Movement->DisableMovement();
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		bUseControllerRotationYaw = false;
+
+		AttachToActor(Train.Get(), FAttachmentTransformRules::KeepWorldTransform);
+		SetActorRelativeTransform(FTransform(FRotator::ZeroRotator, SeatedRelativeLocation()));
+
+		// Look straight ahead out of the cab.
+		Camera->bUsePawnControlRotation = false;
+		SeatedYaw = 0.0f;
+		SeatedPitch = -5.0f;
+		Camera->SetRelativeRotation(FRotator(SeatedPitch, SeatedYaw, 0.0f));
+
+		// Take the controls as they are, so sitting down does not move anything.
+		const FOzRailVehicleNetState& State = Train->GetVehicleState();
+		MasterController = State.Brake > 0.0f ? -State.Brake : State.Power;
+		Reverser = State.Reverser;
+		bEmergency = State.bEmergency;
+		bDoorsOpenLeft = State.bDoorsOpenLeft;
+		bDoorsOpenRight = State.bDoorsOpenRight;
+		bHasSent = false;
+	}
+	else
+	{
+		// Step back from the seat, facing the way the camera was looking.
+		const FTransform TrainTransform = Train->GetActorTransform();
+		const FRotator View = Camera->GetComponentRotation();
+		const FVector StandAt = GetActorLocation() - TrainTransform.GetRotation().GetForwardVector() * (StandUpStepBack * 100.0);
+
+		DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
+		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		TeleportTo(StandAt, FRotator(0.0, View.Yaw, 0.0));
+		Movement->SetMovementMode(MOVE_Falling);
+
+		bUseControllerRotationYaw = true;
+		Camera->bUsePawnControlRotation = true;
+		Camera->SetRelativeRotation(FRotator::ZeroRotator);
+		if (AController* PlayerController = GetController())
+		{
+			PlayerController->SetControlRotation(FRotator(View.Pitch, View.Yaw, 0.0));
+		}
+	}
+}
+
+void AOzTrainsCharacter::ReadWalkingInput(APlayerController* PlayerController)
+{
+	const FRotator Yaw(0.0, PlayerController->GetControlRotation().Yaw, 0.0);
+	const FVector Forward = Yaw.Vector();
+	const FVector Right = FRotationMatrix(Yaw).GetUnitAxis(EAxis::Y);
+
+	const auto Axis = [PlayerController](const FKey& Positive, const FKey& Negative)
+	{
+		return (PlayerController->IsInputKeyDown(Positive) ? 1.0f : 0.0f) - (PlayerController->IsInputKeyDown(Negative) ? 1.0f : 0.0f);
+	};
+	AddMovementInput(Forward, Axis(EKeys::W, EKeys::S));
+	AddMovementInput(Right, Axis(EKeys::D, EKeys::A));
+
+	if (PlayerController->WasInputKeyJustPressed(EKeys::SpaceBar))
+	{
+		Jump();
+	}
+
+	float MouseX = 0.0f;
+	float MouseY = 0.0f;
+	PlayerController->GetInputMouseDelta(MouseX, MouseY);
+	AddControllerYawInput(MouseX * LookScale);
+	AddControllerPitchInput(-MouseY * LookScale);
+}
+
+void AOzTrainsCharacter::ReadSeatedInput(APlayerController* PlayerController, float DeltaSeconds)
+{
+	float MouseX = 0.0f;
+	float MouseY = 0.0f;
+	PlayerController->GetInputMouseDelta(MouseX, MouseY);
+	SeatedYaw = FMath::Clamp(SeatedYaw + MouseX * LookScale * 2.5f, -160.0f, 160.0f);
+	SeatedPitch = FMath::Clamp(SeatedPitch + MouseY * LookScale * 2.5f, -70.0f, 70.0f);
+	Camera->SetRelativeRotation(FRotator(SeatedPitch, SeatedYaw, 0.0f));
+
+	// Nudging the seat, to find where it belongs in a new model. Only this
+	// player sees the result; the numbers on the HUD go into config.
+	const auto Axis = [PlayerController](const FKey& Positive, const FKey& Negative)
+	{
+		return (PlayerController->IsInputKeyDown(Positive) ? 1.0 : 0.0) - (PlayerController->IsInputKeyDown(Negative) ? 1.0 : 0.0);
+	};
+	const FVector Nudge(Axis(EKeys::Up, EKeys::Down), Axis(EKeys::Left, EKeys::Right), Axis(EKeys::PageUp, EKeys::PageDown));
+	if (PlayerController->WasInputKeyJustPressed(EKeys::Home))
+	{
+		SeatNudge = FVector::ZeroVector;
+	}
+	SeatNudge += Nudge * NudgeRate * DeltaSeconds;
+	SetActorRelativeLocation(SeatedRelativeLocation());
+}
+
+void AOzTrainsCharacter::ReadDrivingInput(APlayerController* PlayerController, float DeltaSeconds)
+{
+	if (PlayerController->IsInputKeyDown(EKeys::W))
+	{
+		MasterController += LeverRate * DeltaSeconds;
+	}
+	if (PlayerController->IsInputKeyDown(EKeys::S))
+	{
+		MasterController -= LeverRate * DeltaSeconds;
+	}
+	if (PlayerController->WasInputKeyJustPressed(EKeys::X))
+	{
+		MasterController = 0.0f;
+	}
+	MasterController = FMath::Clamp(MasterController, -1.0f, 1.0f);
+
+	if (PlayerController->WasInputKeyJustPressed(EKeys::E))
+	{
+		bEmergency = !bEmergency;
+	}
+
+	// Doors, by the driver's left and right. The sim only opens them at a stand.
+	if (PlayerController->WasInputKeyJustPressed(EKeys::Q))
+	{
+		bDoorsOpenLeft = !bDoorsOpenLeft;
+	}
+	if (PlayerController->WasInputKeyJustPressed(EKeys::P))
+	{
+		bDoorsOpenRight = !bDoorsOpenRight;
+	}
+
+	// The sim refuses reverser moves while running; don't pretend otherwise here.
+	const bool bAtStand = FMath::Abs(Train->GetVehicleState().Speed) < FRailVehicle::StandstillSpeed;
+	if (bAtStand && PlayerController->WasInputKeyJustPressed(EKeys::R))
+	{
+		Reverser = static_cast<int8>(FMath::Min(Reverser + 1, 1));
+	}
+	if (bAtStand && PlayerController->WasInputKeyJustPressed(EKeys::V))
+	{
+		Reverser = static_cast<int8>(FMath::Max(Reverser - 1, -1));
+	}
+}
+
+void AOzTrainsCharacter::SendControlsIfChanged()
+{
+	const float Lever = FMath::RoundToFloat(MasterController / LeverStep) * LeverStep;
+
+	FOzRailControlRequest Request;
+	Request.Power = FMath::Max(Lever, 0.0f);
+	Request.Brake = FMath::Max(-Lever, 0.0f);
+	Request.bEmergency = bEmergency;
+	Request.Reverser = Reverser;
+	Request.bDoorsOpenLeft = bDoorsOpenLeft;
+	Request.bDoorsOpenRight = bDoorsOpenRight;
+
+	if (!bHasSent || Request != LastSent)
+	{
+		ServerRequestControls(Request);
+		LastSent = Request;
+		bHasSent = true;
+	}
+}
+
+void AOzTrainsCharacter::ServerRequestControls_Implementation(const FOzRailControlRequest& Request)
+{
+	if (Train.IsValid())
+	{
+		Train->RequestControls(Request, this);
+	}
+}

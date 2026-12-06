@@ -33,6 +33,17 @@ struct FRailVehicleSpec
 	double DavisA = 1100.0;
 	double DavisB = 25.0;
 	double DavisC = 6.0;
+
+	/** How long the doors take to open fully, and to close, in seconds. */
+	double DoorOpenSeconds = 3.0;
+	double DoorCloseSeconds = 3.0;
+};
+
+/** Sides of a vehicle, as seen facing its front. */
+enum class ERailSide : uint8
+{
+	Left,
+	Right,
 };
 
 /** Direction selector in the cab. Traction only works out of neutral. */
@@ -55,6 +66,12 @@ struct FRailVehicleControls
 	bool bEmergency = false;
 
 	ERailReverser Reverser = ERailReverser::Neutral;
+
+	/** Doors wanted open, per side. They only start opening at a stand. */
+	bool bDoorsOpenLeft = false;
+	bool bDoorsOpenRight = false;
+
+	bool WantsDoorsOpen(ERailSide Side) const { return Side == ERailSide::Left ? bDoorsOpenLeft : bDoorsOpenRight; }
 };
 
 /**
@@ -73,6 +90,13 @@ struct FRailVehicleState
 	double Speed = 0.0;
 
 	FRailVehicleControls Controls;
+
+	/** How far open the doors are on each side: 0 closed, 1 fully open. */
+	double DoorsLeft = 0.0;
+	double DoorsRight = 0.0;
+
+	double GetDoors(ERailSide Side) const { return Side == ERailSide::Left ? DoorsLeft : DoorsRight; }
+	bool AreDoorsClosed() const { return DoorsLeft <= 0.0 && DoorsRight <= 0.0; }
 };
 
 /** One vehicle on the track: what it is, and its current state. */
@@ -88,6 +112,8 @@ public:
 	/**
 	 * Applies a driver's control request, with the cab's interlocks: demands
 	 * are clamped to 0..1, and the reverser can only be moved at a stand.
+	 * Doors are interlocked in Step: they only open at a stand, and while any
+	 * door is open there is no traction and the brake is held on.
 	 */
 	void RequestControls(const FRailVehicleControls& Requested);
 
@@ -98,6 +124,8 @@ public:
 	static constexpr double StandstillSpeed = 0.05;
 
 private:
+	void StepDoors(double DeltaSeconds);
+
 	FRailVehicleSpec Spec;
 	FRailVehicleState State;
 };

@@ -91,17 +91,18 @@ the same line. Rule 1 is what makes this affordable.
   in `OzRailRuntime/Net`. Hosting, finding and joining sessions lives in
   `Source/OzTrains/Online`, which has no code yet; for now, join by IP (see
   [Trying multiplayer](#trying-multiplayer)).
-- **One driver per train.** The first player to use the controls takes the
-  driver's seat. Anyone else in the cab rides in the second seat and sees the
-  driver's controls; the host ignores their requests.
+- **One driver per train.** Players walk around and sit in a cab seat with F.
+  Whoever is in the driver's seat drives; anyone in the second seat sees the
+  driver's controls, and the host ignores requests from anyone else.
 - **Steam is switched on in config** with Valve's public test app ID (480).
   Swap in our own app ID in `Config/DefaultEngine.ini` when we have one.
 
 Two things to plan around:
 
-- Letting players walk around inside a moving train is the hard part of this
-  in Unreal. Start with fixed positions in the cab (driver's seat, second
-  seat) and add free movement later if we want it.
+- Walking around inside a moving train is the hard part of this in Unreal.
+  Players stand on the tram with the character movement component's moving
+  base support. It works for the host; a second player at speed has not been
+  tried properly yet, and may need smoothing.
 - Dedicated servers need an engine built from source. The plan is player-hosted
   games only.
 
@@ -131,7 +132,7 @@ Unreal assets are binary and cannot be merged, so two people editing the same
    The project is pinned to 5.8 in `OzTrains.uproject`.
 2. Open `OzTrains.uproject` and accept the prompt to build the modules.
 3. Run the sim tests: Tools > Session Frontend > Automation, filter for
-   `OzRail`, run. Six tests should pass.
+   `OzRail`, run. Seven tests should pass.
 4. Press Play. The editor opens on `L_TestOval`; the game mode lays the test
    oval and puts a tram on it.
 
@@ -142,18 +143,34 @@ To build and test from a terminal instead:
 "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "<path>\OzTrains.uproject" -ExecCmds="Automation RunTests OzRail;Quit" -unattended -nullrhi -nosplash -stdout
 ```
 
-## Driving
+## Playing
 
-| Key | Does |
+You start on foot in the saloon, behind the cab, with the tram at a platform.
+
+| On foot | Does |
+| --- | --- |
+| W A S D | Walk |
+| Space | Jump |
+| Mouse | Look |
+| F | Sit in the cab seat you are next to: the driver's seat, or the second seat |
+
+| In the driver's seat | Does |
 | --- | --- |
 | W / S | Master controller towards power / towards brake |
 | X | Master controller to coast |
-| R / F | Reverser forward / back (only at a stand) |
+| R / V | Reverser forward / back (only at a stand) |
 | E | Emergency brake on / off |
-| Mouse | Look around the cab |
+| Q / P | Doors on the left / right open or close (open only at a stand) |
+| Arrows, PgUp / PgDn | Nudge your seat position; Home resets it |
+| F | Stand up |
 
 The tram starts with the brake fully on and the reverser in neutral: press R,
-then hold W.
+then hold W. With any door open there is no traction and the brake is held on.
+The platform is on the right as the tram starts, so P opens the doors to it.
+
+The seat nudge is for fitting a new model: the HUD shows where the eye ends
+up, and those numbers go into `TestTrainDriverEye` in
+`Config/DefaultGame.ini`. Only you see the nudge.
 
 ## Trying multiplayer
 
@@ -185,14 +202,19 @@ same in one go.
 - `OzRailRuntime`
   - The world subsystem that owns and steps the sim on the host.
   - `AOzRailTestTrack`: adds the oval to the sim and draws it with basic
-    shapes.
+    shapes, with one platform level with a low-floor tram.
   - `AOzRailTrainActor`: one vehicle, drawn as a box the size of a tram. On
     the host it copies sim state into a replicated struct (`Net/`); clients
     run that state forward at its speed until the next update.
-- `OzTrains` (game module): game mode, a cab pawn that sends control requests
-  to the host, and a text HUD.
-- `OzRailTests`: six tests covering the graph, fixed stepping, traction,
-  braking and running off the end of the line.
+- `OzTrains` (game module): game mode; a first-person character that walks
+  in and around the tram, sits in cab seats, and sends control requests to
+  the host; and a text HUD.
+- Doors: per side in the sim, opening only at a stand, with traction cut and
+  the brake held while any are open. `UOzRailVehicleModel` describes a
+  vehicle's body and door parts, each with its opening path; the train actor
+  moves the parts from the sim's door state.
+- `OzRailTests`: seven tests covering the graph, fixed stepping, traction,
+  braking, doors and running off the end of the line.
 - `OzRailEditor`: an empty shell that compiles.
 - `Content/OzTrains/Routes/TestOval/L_TestOval`: sky and light only, made by
   `Tools/scripts/make_test_oval_map.py`. It is a scratch map with nothing

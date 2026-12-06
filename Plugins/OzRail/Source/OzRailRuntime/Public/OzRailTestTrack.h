@@ -11,7 +11,7 @@ class UStaticMeshComponent;
 /**
  * A hand-built oval of track for trying things out before real routes can be
  * imported. Adds the oval to this world's sim graph and draws it with basic
- * shapes: rails, sleepers, and a ground plane underneath.
+ * shapes: rails, sleepers, a ground plane underneath, and one platform.
  *
  * Every machine builds the same graph from the same two numbers, so edge ids
  * match between host and clients without sending the track.
@@ -49,6 +49,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "OzRail")
 	TObjectPtr<UInstancedStaticMeshComponent> Sleepers;
+
+	/** A platform beside the start of the southern straight, where the test tram starts. */
+	UPROPERTY(VisibleAnywhere, Category = "OzRail")
+	TObjectPtr<UStaticMeshComponent> Platform;
 
 	FRailEdgeId FirstEdge = INDEX_NONE;
 };

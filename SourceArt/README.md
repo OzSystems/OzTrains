@@ -27,9 +27,16 @@ not feed it to generative AI tools.
 1. Sign in to Sketchfab, open the link, choose Download 3D Model, and take the
    glTF version.
 2. Extract the zip into `SourceArt/ThirdParty/Flexity2/`.
-3. Close the editor, then run `Tools/scripts/import_flexity2.py` as its
-   docstring shows. It creates `/Game/ThirdParty/Flexity2/SM_Flexity2`, which
-   `Config/DefaultGame.ini` already points the test tram at.
+3. Close the editor, then from the project folder run:
+
+   ```
+   powershell -File Tools/scripts/import_flexity2.ps1
+   ```
+
+   It creates `/Game/ThirdParty/Flexity2/DA_Flexity2`, which
+   `Config/DefaultGame.ini` already points the test tram at: the body, with
+   real door openings and walkable collision, and the 28 door leaves, which
+   open along the paths in the model's own door animation.
 
 Without it the test tram is a grey box. The model carries G:link and operator
 branding in its textures, which breaks the Branding rule in
