@@ -7,6 +7,7 @@
 #include "OzRailTrainActor.generated.h"
 
 class APawn;
+class UStaticMesh;
 class UStaticMeshComponent;
 class UOzRailWorldSubsystem;
 
@@ -36,6 +37,19 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "OzRail")
 	double StartDistanceMetres = 30.0;
+
+	/**
+	 * The vehicle's model. Fitted automatically: laid along the track, centred
+	 * on the vehicle, wheels on the rail, and scaled to the vehicle's length if
+	 * it was imported at the wrong scale. If unset or missing, a box stands in.
+	 * Set before BeginPlay; replicated so clients show the same model.
+	 */
+	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Appearance")
+	TSoftObjectPtr<UStaticMesh> BodyMesh;
+
+	/** Turns the model end for end, if it was built facing backwards. */
+	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail|Appearance")
+	bool bReverseBodyMesh = false;
 
 	/**
 	 * Host only: passes a control request to this vehicle in the sim.
@@ -68,6 +82,9 @@ private:
 	void TryAddToSim();
 
 	void UpdateTransform();
+
+	/** Puts BodyMesh on the Body component, or the placeholder box if there is none. */
+	void ApplyBodyMesh();
 
 	UFUNCTION()
 	void OnRep_VehicleState();

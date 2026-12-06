@@ -17,6 +17,11 @@ DerivedDataCache/
 .vscode/
 .idea/
 
+# Third-party art that each developer downloads for themselves. Its licences
+# forbid redistributing it, and this repo is public. See SourceArt/README.md.
+/SourceArt/ThirdParty/
+/Content/ThirdParty/
+
 # Raw data downloads: large and re-fetchable. See Data/SOURCES.md
 /Data/Raw/**
 !/Data/Raw/README.md

@@ -6,6 +6,7 @@
 #include "OzRailTrainActor.h"
 #include "OzTrainsCabPawn.h"
 #include "OzTrainsHUD.h"
+#include "Engine/StaticMesh.h"
 
 AOzTrainsGameMode::AOzTrainsGameMode()
 {
@@ -31,6 +32,7 @@ void AOzTrainsGameMode::StartPlay()
 			if (AOzRailTrainActor* Train = World->SpawnActor<AOzRailTrainActor>(AOzRailTrainActor::StaticClass(), FTransform::Identity, Params))
 			{
 				Train->StartEdge = StartEdge;
+				Train->BodyMesh = TSoftObjectPtr<UStaticMesh>(TestTrainMesh);
 				Train->FinishSpawning(FTransform::Identity);
 			}
 		}

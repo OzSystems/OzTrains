@@ -55,6 +55,8 @@ void AOzRailTrainActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 
 	DOREPLIFETIME(AOzRailTrainActor, VehicleState);
 	DOREPLIFETIME(AOzRailTrainActor, Driver);
+	DOREPLIFETIME_CONDITION(AOzRailTrainActor, BodyMesh, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(AOzRailTrainActor, bReverseBodyMesh, COND_InitialOnly);
 }
 
 UOzRailWorldSubsystem* AOzRailTrainActor::GetRail() const
@@ -67,12 +69,7 @@ void AOzRailTrainActor::BeginPlay()
 {
 	Super::BeginPlay();
 
-	if (UMaterialInterface* Base = Body->GetMaterial(0))
-	{
-		UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
-		Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.85f, 0.85f, 0.82f));
-		Body->SetMaterial(0, Material);
-	}
+	ApplyBodyMesh();
 
 	if (HasAuthority())
 	{
@@ -204,6 +201,54 @@ void AOzRailTrainActor::UpdateTransform()
 	const FVector Forward = Graph.Tangent(DisplayState.Position) * DisplayState.Facing;
 
 	SetActorLocationAndRotation(OzRail::SimToUnreal(Centre), OzRail::SimDirectionToUnreal(Forward).Rotation());
+}
+
+void AOzRailTrainActor::ApplyBodyMesh()
+{
+	UStaticMesh* Mesh = BodyMesh.IsNull() ? nullptr : BodyMesh.LoadSynchronous();
+	if (Mesh == nullptr)
+	{
+		if (!BodyMesh.IsNull())
+		{
+			UE_LOG(LogOzRail, Warning, TEXT("%s: body mesh %s not found, showing a box instead. See SourceArt/README.md."),
+				*GetName(), *BodyMesh.ToString());
+		}
+
+		// The placeholder box set up in the constructor, tinted.
+		if (UMaterialInterface* Base = Body->GetMaterial(0))
+		{
+			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
+			Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.85f, 0.85f, 0.82f));
+			Body->SetMaterial(0, Material);
+		}
+		return;
+	}
+
+	Body->SetStaticMesh(Mesh);
+	Body->EmptyOverrideMaterials();
+
+	// Fit the model to the vehicle. Its longest horizontal side runs along the
+	// track; a length far from the vehicle's means it came in at the wrong
+	// units, so scale it to the vehicle's length.
+	const FBox Bounds = Mesh->GetBoundingBox();
+	const FVector Size = Bounds.GetSize();
+	const bool bAlongY = Size.Y > Size.X;
+	const double ModelLength = FMath::Max(Size.X, Size.Y);
+	const double WantedLength = Spec.LengthMetres * 100.0;
+	const double Scale = (ModelLength > 0.0 && FMath::Abs(ModelLength - WantedLength) > 0.2 * WantedLength)
+		? WantedLength / ModelLength
+		: 1.0;
+
+	const FRotator Rotation(0.0, (bAlongY ? -90.0 : 0.0) + (bReverseBodyMesh ? 180.0 : 0.0), 0.0);
+	const FVector Centre = Rotation.RotateVector(Bounds.GetCenter()) * Scale;
+	const double Bottom = Bounds.Min.Z * Scale;
+
+	Body->SetRelativeRotation(Rotation);
+	Body->SetRelativeScale3D(FVector(Scale));
+	Body->SetRelativeLocation(FVector(-Centre.X, -Centre.Y, RailTop * 100.0 - Bottom));
+
+	UE_LOG(LogOzRail, Log, TEXT("%s: using body mesh %s, %.1f m long, scale %.3f%s"), *GetName(), *Mesh->GetName(),
+		ModelLength * Scale / 100.0, Scale, bAlongY ? TEXT(", turned to lie along the track") : TEXT(""));
 }
 
 FTransform AOzRailTrainActor::GetCabSeatTransform(int32 Seat) const
