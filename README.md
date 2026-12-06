@@ -6,9 +6,8 @@ multiplayer over Steam.
 First slice: the Gold Coast light rail, one tram with a full cab, driveable end
 to end. Sydney comes after that works.
 
-> The project files and C++ stubs were written on a machine without Unreal
-> installed, so **nothing here has been compiled yet**. Expect to fix a few
-> small things on the first build. See [First build](#first-build).
+Built against **Unreal Engine 5.8**. Open the project and press Play to drive
+a placeholder tram round a test oval. See [First build](#first-build).
 
 ## Layout
 
@@ -90,7 +89,11 @@ the same line. Rule 1 is what makes this affordable.
   players in one cab and two players in separate trains use the same path.
 - **Where the code goes.** Replication of sim state and control requests lives
   in `OzRailRuntime/Net`. Hosting, finding and joining sessions lives in
-  `Source/OzTrains/Online`. Neither has code yet.
+  `Source/OzTrains/Online`, which has no code yet; for now, join by IP (see
+  [Trying multiplayer](#trying-multiplayer)).
+- **One driver per train.** The first player to use the controls takes the
+  driver's seat. Anyone else in the cab rides in the second seat and sees the
+  driver's controls; the host ignores their requests.
 - **Steam is switched on in config** with Valve's public test app ID (480).
   Swap in our own app ID in `Config/DefaultEngine.ini` when we have one.
 
@@ -125,24 +128,85 @@ Unreal assets are binary and cannot be merged, so two people editing the same
 
 1. Install Unreal Engine 5 from the Epic Games Launcher, and the
    "Game development with C++" workload in the Visual Studio Installer.
-2. Right-click `OzTrains.uproject` and choose "Switch Unreal Engine version".
-   Pick the installed version. This writes the version into the file; commit
-   that change so we are both on the same one.
-3. Open `OzTrains.uproject` and accept the prompt to build the modules.
-4. Run the sim tests: Tools > Session Frontend > Automation, filter for
-   `OzRail`, run. Two tests should pass.
+   The project is pinned to 5.8 in `OzTrains.uproject`.
+2. Open `OzTrains.uproject` and accept the prompt to build the modules.
+3. Run the sim tests: Tools > Session Frontend > Automation, filter for
+   `OzRail`, run. Six tests should pass.
+4. Press Play. The editor opens on `L_TestOval`; the game mode lays the test
+   oval and puts a tram on it.
+
+To build and test from a terminal instead:
+
+```
+"C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" OzTrainsEditor Win64 Development -Project="<path>\OzTrains.uproject" -WaitMutex
+"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "<path>\OzTrains.uproject" -ExecCmds="Automation RunTests OzRail;Quit" -unattended -nullrhi -nosplash -stdout
+```
+
+## Driving
+
+| Key | Does |
+| --- | --- |
+| W / S | Master controller towards power / towards brake |
+| X | Master controller to coast |
+| R / F | Reverser forward / back (only at a stand) |
+| E | Emergency brake on / off |
+| Mouse | Look around the cab |
+
+The tram starts with the brake fully on and the reverser in neutral: press R,
+then hold W.
+
+## Trying multiplayer
+
+`-nosteam` skips Steam, and players connect by IP instead. From a terminal,
+start a host and then a client:
+
+```
+UnrealEditor.exe "<path>\OzTrains.uproject" /Game/OzTrains/Routes/TestOval/L_TestOval?listen -game -windowed -ResX=960 -ResY=540 -nosteam
+UnrealEditor.exe "<path>\OzTrains.uproject" 127.0.0.1 -game -windowed -ResX=960 -ResY=540 -nosteam
+```
+
+Over a LAN, replace `127.0.0.1` with the host's address. In the editor, setting
+the Play button's options to two players and "Play As Listen Server" does the
+same in one go.
 
 ## What exists so far
 
-- `OzRailCore`: the track graph (`FRailGraph`: nodes, edges, a position on an
-  edge, and where that is in space) and the fixed-step sim clock
-  (`FRailSimWorld`).
-- `OzRailRuntime`: the world subsystem that owns and steps the sim, and the
-  one function pair that converts between sim metres and Unreal units.
-- `OzRailTests`: one test for each of the two core classes.
-- `OzRailEditor` and the game module: empty shells that compile.
+- `OzRailCore`
+  - Track graph (`FRailGraph`): nodes, edges, a position on an edge, where
+    that is in space, and moving a position along the track across edges.
+    Points are not modelled yet: a node with more than one way on stops a
+    train.
+  - Vehicle (`FRailVehicle`): traction limited by force and power, service and
+    emergency brakes, Davis running resistance, and a reverser that only moves
+    at a stand. The figures are placeholders, not Flexity 2 data.
+  - Sim world (`FRailSimWorld`): fixed 60 Hz steps, the vehicles, and the one
+    entry point for control requests.
+  - `TestLayouts::BuildOval`: a hand-built oval for tests and the dev map.
+- `OzRailRuntime`
+  - The world subsystem that owns and steps the sim on the host.
+  - `AOzRailTestTrack`: adds the oval to the sim and draws it with basic
+    shapes.
+  - `AOzRailTrainActor`: one vehicle, drawn as a box the size of a tram. On
+    the host it copies sim state into a replicated struct (`Net/`); clients
+    run that state forward at its speed until the next update.
+- `OzTrains` (game module): game mode, a cab pawn that sends control requests
+  to the host, and a text HUD.
+- `OzRailTests`: six tests covering the graph, fixed stepping, traction,
+  braking and running off the end of the line.
+- `OzRailEditor`: an empty shell that compiles.
+- `Content/OzTrains/Routes/TestOval/L_TestOval`: sky and light only, made by
+  `Tools/scripts/make_test_oval_map.py`. It is a scratch map with nothing
+  placed by hand, so it does not use World Partition.
 
 ## Not done yet
 
 - **Cesium for Unreal**: install it to the engine from Fab rather than into
   `Plugins/`, so it stays out of the repo.
+- **Real vehicle figures**: mass, tractive effort and braking rates for the
+  Flexity 2, with sources, in `Docs/rolling-stock/flexity2.md`.
+- **Points, signals and a real route**: the next sim pieces, then the
+  `Data/Processed` importer for G:link track.
+- **Steam sessions**: hosting and joining through Steam, in
+  `Source/OzTrains/Online`.
+- **Input assets**: the cab reads keys directly. Move to Enhanced Input once
+  the controls are worth rebinding.

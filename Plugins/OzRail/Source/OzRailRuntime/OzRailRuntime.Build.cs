@@ -11,6 +11,7 @@ public class OzRailRuntime : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
+			"NetCore",
 			"OzRailCore"
 		});
 	}

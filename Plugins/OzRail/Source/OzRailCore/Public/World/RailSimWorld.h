@@ -1,11 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/SparseArray.h"
 #include "Track/RailGraph.h"
+#include "Vehicle/RailVehicle.h"
 
 /**
- * One running simulation: the track graph and, later, the trains, signalling
- * and timetable on it.
+ * One running simulation: the track graph and the vehicles on it, and later
+ * the signalling and timetable.
  *
  * The sim advances in fixed steps so it behaves the same at any frame rate.
  * Whatever drives it (OzRailRuntime in game, a test, a server) calls Advance
@@ -28,10 +30,27 @@ public:
 	FRailGraph& GetGraph() { return Graph; }
 	const FRailGraph& GetGraph() const { return Graph; }
 
+	FRailVehicleId AddVehicle(const FRailVehicleSpec& Spec, const FRailVehicleState& InitialState);
+	void RemoveVehicle(FRailVehicleId Vehicle);
+
+	bool IsValidVehicle(FRailVehicleId Vehicle) const { return Vehicles.IsValidIndex(Vehicle); }
+	const FRailVehicle& GetVehicle(FRailVehicleId Vehicle) const { return Vehicles[Vehicle]; }
+	int32 NumVehicles() const { return Vehicles.Num(); }
+
+	/**
+	 * The one way control inputs reach a vehicle, whether they come from the
+	 * local player, a client's request, or AI. Ignored for unknown vehicles.
+	 */
+	void RequestControls(FRailVehicleId Vehicle, const FRailVehicleControls& Controls);
+
 private:
 	void Step();
 
 	FRailGraph Graph;
+
+	/** Sparse so ids stay stable when vehicles are removed. Stepped in id order. */
+	TSparseArray<FRailVehicle> Vehicles;
+
 	double Accumulator = 0.0;
 	int64 StepCount = 0;
 };

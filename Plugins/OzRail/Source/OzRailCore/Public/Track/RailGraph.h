@@ -74,7 +74,28 @@ public:
 	/** Point on the centreline at Position. Distance is clamped to the edge. */
 	FVector Locate(const FRailPosition& Position) const;
 
+	/** Unit direction of increasing distance at Position. */
+	FVector Tangent(const FRailPosition& Position) const;
+
+	/**
+	 * The edge a train runs onto after leaving From at AtNode. False at the
+	 * end of the line, and at points, which are not modelled yet: a node with
+	 * more than one way on stops the train.
+	 */
+	bool FindContinuation(FRailEdgeId From, FRailNodeId AtNode, FRailEdgeId& OutEdge) const;
+
+	/**
+	 * Moves Position by Metres in the direction Facing points (+1 is towards
+	 * increasing distance), crossing onto following edges as needed. Facing is
+	 * updated when the next edge runs the other way. Returns false if the end
+	 * of the line was reached, in which case Position stops there.
+	 */
+	bool Move(FRailPosition& Position, int8& Facing, double Metres) const;
+
 private:
+	/** Index of the centreline point that ends the segment containing Distance. */
+	static int32 FindSegmentEnd(const FRailEdge& Edge, double Distance);
+
 	TArray<FRailNode> Nodes;
 	TArray<FRailEdge> Edges;
 };

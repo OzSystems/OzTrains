@@ -26,6 +26,31 @@ void FRailSimWorld::Advance(double DeltaSeconds)
 
 void FRailSimWorld::Step()
 {
-	// Vehicles, signalling and traffic are stepped from here as they are added.
+	// Signalling and traffic are stepped from here as they are added.
+	for (FRailVehicle& Vehicle : Vehicles)
+	{
+		Vehicle.Step(Graph, StepSeconds);
+	}
 	++StepCount;
+}
+
+FRailVehicleId FRailSimWorld::AddVehicle(const FRailVehicleSpec& Spec, const FRailVehicleState& InitialState)
+{
+	return Vehicles.Add(FRailVehicle(Spec, InitialState));
+}
+
+void FRailSimWorld::RemoveVehicle(FRailVehicleId Vehicle)
+{
+	if (Vehicles.IsValidIndex(Vehicle))
+	{
+		Vehicles.RemoveAt(Vehicle);
+	}
+}
+
+void FRailSimWorld::RequestControls(FRailVehicleId Vehicle, const FRailVehicleControls& Controls)
+{
+	if (Vehicles.IsValidIndex(Vehicle))
+	{
+		Vehicles[Vehicle].RequestControls(Controls);
+	}
 }

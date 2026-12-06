@@ -12,5 +12,8 @@ Tools/
 └─ scripts/         build, packaging and repo housekeeping scripts
 ```
 
+`scripts/make_test_oval_map.py` runs inside the editor (see its docstring) and
+recreates the test map if it ever needs regenerating.
+
 The pipeline should run with one command per route and produce the same output
 from the same inputs, so either of us can regenerate `Data/Processed`.

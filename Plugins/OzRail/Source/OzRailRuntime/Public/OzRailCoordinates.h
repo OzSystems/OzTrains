@@ -22,4 +22,10 @@ namespace OzRail
 	{
 		return FVector(UnrealCentimetres.X * 0.01, -UnrealCentimetres.Y * 0.01, UnrealCentimetres.Z * 0.01);
 	}
+
+	/** A direction, with no change of length. */
+	inline FVector SimDirectionToUnreal(const FVector& SimDirection)
+	{
+		return FVector(SimDirection.X, -SimDirection.Y, SimDirection.Z);
+	}
 }
