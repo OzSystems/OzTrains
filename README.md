@@ -6,8 +6,9 @@ multiplayer over Steam.
 First slice: the Gold Coast light rail, one tram with a full cab, driveable end
 to end. Sydney comes after that works.
 
-Built against **Unreal Engine 5.8**. Open the project and press Play to drive
-a placeholder tram round a test oval. See [First build](#first-build).
+Built against **Unreal Engine 5.8**. Open the project and press Play to walk
+onto a tram at Burleigh Heads, the southern end of G:link, and drive it north
+on the real track. See [First build](#first-build).
 
 ## Layout
 
@@ -133,8 +134,11 @@ Unreal assets are binary and cannot be merged, so two people editing the same
 2. Open `OzTrains.uproject` and accept the prompt to build the modules.
 3. Run the sim tests: Tools > Session Frontend > Automation, filter for
    `OzRail`, run. Seven tests should pass.
-4. Press Play. The editor opens on `L_TestOval`; the game mode lays the test
-   oval and puts a tram on it.
+4. Press Play. The editor opens on `L_BurleighHeads`: the G:link track and
+   platforms around Burleigh Heads from OpenStreetMap, with a tram at platform
+   1. `L_TestOval` is still there for trying things on a loop. Real
+   surroundings from Google's 3D tiles are a manual step: see
+   [Docs/cesium.md](Docs/cesium.md).
 
 To build and test from a terminal instead:
 
@@ -145,7 +149,8 @@ To build and test from a terminal instead:
 
 ## Playing
 
-You start on foot in the saloon, behind the cab, with the tram at a platform.
+You start on foot in the saloon, behind the cab, with the tram at a platform
+(at Burleigh Heads, platform 1, facing north).
 The cab is through the door in the middle of its back wall.
 
 | On foot | Does |
@@ -169,6 +174,8 @@ The cab is through the door in the middle of its back wall.
 The tram starts with the brake fully on and the reverser in neutral: press R,
 then hold W. With any door open there is no traction and the brake is held on.
 The platform is on the right as the tram starts, so P opens the doors to it.
+Running north from Burleigh Heads the track ends after about 1.7 km, and the
+tram stops dead there.
 
 The seat nudge is for fitting a new model: the HUD shows where the eye ends
 up, and those numbers go into `TestTrainDriverEye` in
@@ -182,6 +189,8 @@ window at the desktop's resolution; Alt+Enter toggles it):
 ```
 powershell -File Tools/scripts/play.ps1
 ```
+
+`-Map TestOval` plays on the test oval instead.
 
 In the editor, Play runs it in the viewport; F11 there makes that fill the
 screen.
@@ -216,8 +225,12 @@ one go.
   - `TestLayouts::BuildOval`: a hand-built oval for tests and the dev map.
 - `OzRailRuntime`
   - The world subsystem that owns and steps the sim on the host.
-  - `AOzRailTestTrack`: adds the oval to the sim and draws it with basic
-    shapes, with one platform level with a low-floor tram.
+  - `AOzRailTrackActor`: track in a world, drawn with basic shapes. Two
+    kinds: `AOzRailTestTrack`, the oval, and `AOzRailRouteTrack`, a real
+    route read from `Data/Processed` (at runtime for now; an editor importer
+    comes before packaging).
+- `Tools/pipeline/osm`: fetches OpenStreetMap around Burleigh Heads and
+  builds `Data/Processed/glink` in metres from the station, in MGA zone 56.
   - `AOzRailTrainActor`: one vehicle, drawn as a box the size of a tram. On
     the host it copies sim state into a replicated struct (`Net/`); clients
     run that state forward at its speed until the next update.

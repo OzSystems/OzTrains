@@ -111,6 +111,7 @@ void AOzRailTrainActor::TryAddToSim()
 	FRailVehicleState Initial;
 	Initial.Position.Edge = StartEdge;
 	Initial.Position.Distance = StartDistanceMetres;
+	Initial.Facing = StartFacing >= 0 ? 1 : -1;
 	Initial.Controls.Brake = 1.0;
 
 	VehicleId = Rail->GetSim().AddVehicle(Spec, Initial);

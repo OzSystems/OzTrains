@@ -1,0 +1,52 @@
+# Real surroundings with Cesium and Google 3D Tiles
+
+The Burleigh Heads map (`Content/OzTrains/Routes/GLink/L_BurleighHeads`) has
+the real track and platforms from OpenStreetMap on a flat green plane. This
+adds the real place around them, streamed from Google's Photorealistic 3D
+Tiles through Cesium for Unreal, lined up with the track.
+
+## What it needs from you
+
+1. **Cesium for Unreal**, installed to the engine from Fab: open the Epic
+   Games Launcher, find "Cesium for Unreal" on Fab, and install it to engine
+   5.8. It goes into the engine, not the repo (see the root README).
+2. **A token for the tiles**, one of:
+   - A free Cesium ion account (cesium.com/ion). Add "Google Photorealistic
+     3D Tiles" from the ion Asset Depot. The free tier is for personal and
+     non-commercial use; check ion's terms before anything is released.
+   - Or a Google Maps Platform API key with the Map Tiles API enabled
+     (needs a Google Cloud billing account; there is a free monthly quota).
+
+   Keep the token out of the repo: it is per person.
+
+## Setting up the map
+
+With the plugin installed and the editor open on `L_BurleighHeads`:
+
+1. Enable the plugin: Edit > Plugins > Cesium for Unreal, then restart. Commit
+   the change to `OzTrains.uproject`.
+2. Cesium panel (Window > Cesium): connect to Cesium ion, or paste the Google
+   key when adding the tileset.
+3. Add a **Cesium Georeference** and set its origin to Burleigh Heads station,
+   the route's origin in `Data/Processed/glink/route.json`:
+   - Latitude `-28.089883`, Longitude `153.453027`
+   - Height: the road's height above the ellipsoid there. Start at about
+     `45` m (the highway is a few metres above sea level, and the geoid is
+     about 40 m above the ellipsoid on the Gold Coast), then raise or lower it
+     until the tiles' road surface meets the railheads.
+4. Add **Google Photorealistic 3D Tiles** from the Cesium panel's Quick Add.
+5. On the **GLinkTrack** actor, untick *Ground Plane*: the tiles are the ground
+   now. Keep the tileset's physics meshes on so players can walk on it.
+
+The sim's frame and the georeference share the same origin and axes (X east,
+Y north), so the track lands on the real road without moving anything.
+
+## Terms to respect
+
+- Cesium shows the Google logo and data credits on screen. Leave them there;
+  they are a condition of using the tiles.
+- Google's terms allow streaming for display only. Do not cache, export or
+  bake the tiles into our own assets, and do not trace geometry from them.
+- Before any public or paid release, read the Google Maps Platform terms and
+  the Map Tiles API policies against what we ship. Plan for our own modelled
+  scenery around the line in the long run, using the tiles as reference.

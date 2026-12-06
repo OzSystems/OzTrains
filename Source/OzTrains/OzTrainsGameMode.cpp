@@ -2,7 +2,9 @@
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "OzRailLog.h"
 #include "OzRailTestTrack.h"
+#include "OzRailTrackActor.h"
 #include "OzRailTrainActor.h"
 #include "OzTrainsCharacter.h"
 #include "OzTrainsHUD.h"
@@ -20,23 +22,29 @@ void AOzTrainsGameMode::StartPlay()
 	// Before Super::StartPlay, so these begin play along with everything else.
 	if (!TActorIterator<AOzRailTrainActor>(World))
 	{
-		TActorIterator<AOzRailTestTrack> ExistingTrack(World);
-		AOzRailTestTrack* Track = ExistingTrack ? *ExistingTrack : World->SpawnActor<AOzRailTestTrack>();
+		// The map's track, or the test oval if it has none.
+		TActorIterator<AOzRailTrackActor> ExistingTrack(World);
+		AOzRailTrackActor* Track = ExistingTrack ? *ExistingTrack : World->SpawnActor<AOzRailTestTrack>();
 
-		const FRailEdgeId StartEdge = Track ? Track->EnsureBuilt() : INDEX_NONE;
-		if (StartEdge != INDEX_NONE)
+		FRailPosition Start;
+		int8 Facing = 1;
+		if (Track && Track->EnsureBuilt() && Track->GetStartPosition(Start, Facing))
 		{
 			FActorSpawnParameters Params;
 			Params.bDeferConstruction = true;
 			if (AOzRailTrainActor* Train = World->SpawnActor<AOzRailTrainActor>(AOzRailTrainActor::StaticClass(), FTransform::Identity, Params))
 			{
-				Train->StartEdge = StartEdge;
+				Train->StartEdge = Start.Edge;
+				Train->StartDistanceMetres = Start.Distance;
+				Train->StartFacing = Facing;
 				Train->Model = TSoftObjectPtr<UOzRailVehicleModel>(TestTrainModel);
 				if (!TestTrainDriverEye.IsZero())
 				{
 					Train->DriverEyeMetres = TestTrainDriverEye;
 				}
 				Train->FinishSpawning(FTransform::Identity);
+				UE_LOG(LogOzRail, Log, TEXT("Train starts on %s, edge %d at %.1f m, facing %s"), *Track->GetName(), Start.Edge, Start.Distance,
+					Facing > 0 ? TEXT("along the edge") : TEXT("against the edge"));
 			}
 		}
 	}

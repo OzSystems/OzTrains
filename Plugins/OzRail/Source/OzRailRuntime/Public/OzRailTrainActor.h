@@ -39,6 +39,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "OzRail")
 	double StartDistanceMetres = 30.0;
 
+	/** +1 to face towards increasing distance along StartEdge, -1 the other way. */
+	UPROPERTY(EditAnywhere, Category = "OzRail")
+	int8 StartFacing = 1;
+
 	/**
 	 * The vehicle's model: body and door leaves. Fitted automatically: laid
 	 * along the track, centred on the vehicle, wheels on the rail, and scaled

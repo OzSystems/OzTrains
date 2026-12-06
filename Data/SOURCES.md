@@ -7,7 +7,7 @@ reconstruct later.
 | Dataset | Used for | Source | Licence | Downloaded | File in `Raw/` |
 | --- | --- | --- | --- | --- | --- |
 | Translink GTFS (South East Queensland) | G:Link stops and timetable | Translink open data | check and record | | |
-| OpenStreetMap extract, Gold Coast | Track alignment | OpenStreetMap | ODbL | | |
+| OpenStreetMap extract, Burleigh Heads | Track alignment, platforms | OpenStreetMap via Overpass (`Tools/pipeline/osm/fetch_glink.py`) | ODbL, "(c) OpenStreetMap contributors" | 2026-12-06 | `glink/osm/burleigh_heads.json` |
 | Elevation (LiDAR DEM), Gold Coast | Terrain and gradients | ELVIS, Geoscience Australia | check and record | | |
 
 Later routes:

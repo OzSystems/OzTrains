@@ -14,5 +14,10 @@ public class OzRailRuntime : ModuleRules
 			"NetCore",
 			"OzRailCore"
 		});
+
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"Json"
+		});
 	}
 }
