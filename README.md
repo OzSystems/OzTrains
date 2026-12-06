@@ -237,6 +237,12 @@ one go.
 - `OzTrains` (game module): game mode; a first-person character that walks
   in and around the tram, sits in cab seats, and sends control requests to
   the host; and a text HUD.
+- `OzTrainsLoadingScreen`: the loading screen over map loads, startup
+  included, with a tip and a pulsing "LOADING". It stays up for at least
+  `StartupMinimumSeconds` in `Config/DefaultGame.ini`. Its art, and the Windows
+  splash shown while the engine starts (`Content/Splash/Splash.bmp`), are
+  drawn in code by `Tools/scripts/make_splash.py`: edit and rerun it to change
+  them.
 - Doors: per side in the sim, opening only at a stand, with traction cut and
   the brake held while any are open. Cab doors are separate: hinged, worked
   by whoever is next to them, open or shut for everyone. `UOzRailVehicleModel` describes a

@@ -7,6 +7,6 @@ public class OzTrainsEditorTarget : TargetRules
 		Type = TargetType.Editor;
 		DefaultBuildSettings = BuildSettingsVersion.Latest;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
-		ExtraModuleNames.Add("OzTrains");
+		ExtraModuleNames.AddRange(new string[] { "OzTrains", "OzTrainsLoadingScreen" });
 	}
 }

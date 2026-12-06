@@ -7,6 +7,6 @@ public class OzTrainsTarget : TargetRules
 		Type = TargetType.Game;
 		DefaultBuildSettings = BuildSettingsVersion.Latest;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
-		ExtraModuleNames.Add("OzTrains");
+		ExtraModuleNames.AddRange(new string[] { "OzTrains", "OzTrainsLoadingScreen" });
 	}
 }

@@ -8,6 +8,11 @@
 			"Name": "OzTrains",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "OzTrainsLoadingScreen",
+			"Type": "ClientOnlyNoCommandlet",
+			"LoadingPhase": "PreLoadingScreen"
 		}
 	],
 	"Plugins": [
