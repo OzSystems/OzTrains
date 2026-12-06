@@ -25,6 +25,11 @@ MESH_NAME = "SM_Flexity2"
 # In order of preference. glTF carries PBR materials most faithfully.
 EXTENSIONS = (".glb", ".gltf", ".fbx", ".obj")
 
+# Material slots whose geometry is not part of the tram. The Sketchfab model
+# has a "Please read" note from its creator lying on the ground beside it;
+# read it in the download, but keep it out of the game.
+EXCLUDED_SLOTS = ("Please_Read",)
+
 
 def find_source():
     found = {}
@@ -54,6 +59,50 @@ def make_pipeline():
 
     pipeline.get_editor_property("animation_pipeline").set_editor_property("import_animations", False)
     return pipeline
+
+
+def remove_excluded_geometry(mesh):
+    """Deletes the polygons of any excluded material slot. Polygon groups follow slot order."""
+    description = mesh.get_static_mesh_description(0)
+    slots = [str(material.material_slot_name) for material in mesh.static_materials]
+    removed = 0
+    for index, slot in enumerate(slots):
+        if slot not in EXCLUDED_SLOTS:
+            continue
+        group = unreal.PolygonGroupID(index)
+        if not description.is_polygon_group_valid(group):
+            continue
+        for polygon in list(description.get_polygon_group_polygons(group)):
+            description.delete_polygon(polygon)
+            removed += 1
+        unreal.log(f"Removed {slot} geometry from the mesh")
+    if removed:
+        mesh.build_from_static_mesh_descriptions([description])
+
+
+def fix_materials():
+    """Fixes the one imported material that does not compile.
+
+    The interior's glass partitions come through as glTF transmission, which
+    the importer turns into a thin-translucent material without the output
+    node Unreal requires, so it fails to compile and shows the default grey.
+    It becomes ordinary opaque; those few partitions lose their see-through.
+
+    The exterior keeps the translucency the importer gives it for the windows.
+    Its downside is that those parts cast no shadows.
+    """
+    library = unreal.MaterialEditingLibrary
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    for asset in registry.get_assets_by_path(DESTINATION, recursive=True):
+        if asset.asset_class_path.asset_name != "Material":
+            continue
+        material = unreal.EditorAssetLibrary.load_asset(str(asset.package_name))
+        if material.get_editor_property("shading_model") != unreal.MaterialShadingModel.MSM_THIN_TRANSLUCENT:
+            continue
+        material.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_DEFAULT_LIT)
+        material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+        library.recompile_material(material)
+        unreal.log(f"{material.get_name()}: thin translucent -> opaque default lit")
 
 
 def main():
@@ -100,11 +149,16 @@ def main():
         if not unreal.EditorAssetLibrary.rename_asset(body_path, wanted_path):
             raise RuntimeError(f"Could not rename {body_path} to {wanted_path}")
 
+    mesh = unreal.EditorAssetLibrary.load_asset(wanted_path)
+    remove_excluded_geometry(mesh)
+    fix_materials()
     unreal.EditorAssetLibrary.save_directory(DESTINATION)
 
-    mesh = unreal.EditorAssetLibrary.load_asset(wanted_path)
     size = mesh.get_bounding_box().max - mesh.get_bounding_box().min
     unreal.log(f"Imported {wanted_path}: {size.x / 100:.1f} x {size.y / 100:.1f} x {size.z / 100:.1f} m")
+    if min(size.x, size.y) > 400.0:
+        unreal.log_warning("The mesh is over 4 m wide: something besides the tram is in it, "
+                           "and the tram will not sit centred on the track.")
 
 
 main()
