@@ -73,6 +73,9 @@ public:
 	static constexpr double RailTopMetres = 0.3;
 	static constexpr double PlatformTopMetres = RailTopMetres + 0.4;
 
+	/** Where the sim frame's origin is on Earth, if this track is a real place. Degrees. */
+	virtual bool GetGeoOrigin(double& OutLatitude, double& OutLongitude) const { return false; }
+
 	/** The line speed on an edge this actor added, in km/h; 0 if not known. */
 	virtual float GetSpeedLimitKmh(FRailEdgeId Edge) const { return 0.0f; }
 

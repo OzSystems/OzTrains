@@ -20,6 +20,9 @@ public:
 
 	virtual void StartPlay() override;
 
+	/** When the game starts, in UTC: StartDate and StartTime in the route's time zone. */
+	FDateTime GetStartTimeUtc() const;
+
 	/**
 	 * Model for the test tram (a UOzRailVehicleModel). Set in
 	 * Config/DefaultGame.ini. It points at a third-party model each developer
@@ -36,4 +39,19 @@ public:
 	 */
 	UPROPERTY(Config)
 	FVector TestTrainDriverEye = FVector::ZeroVector;
+
+	/**
+	 * Local time of day the game starts at, "HH:MM", with the sun where it is
+	 * then over the route (for a real place). Empty: the time there now.
+	 */
+	UPROPERTY(Config)
+	FString StartTime;
+
+	/** The date, "YYYY-MM-DD"; empty for today there. */
+	UPROPERTY(Config)
+	FString StartDate;
+
+	/** The route's time zone, hours ahead of UTC. Queensland keeps +10 all year. */
+	UPROPERTY(Config)
+	double UtcOffsetHours = 10.0;
 };

@@ -38,8 +38,6 @@ namespace
 
 AOzRailRouteTrack::AOzRailRouteTrack()
 {
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Material(TEXT("/Game/OzTrains/Environment/M_OzVertexColour.M_OzVertexColour"));
-	SceneryMaterial = Material.Object;
 }
 
 void AOzRailRouteTrack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -55,6 +53,13 @@ void AOzRailRouteTrack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 
 bool AOzRailRouteTrack::AddToGraph(FRailGraph& Graph)
 {
+	if (const TSharedPtr<FJsonObject> RouteJson = LoadJson(Route, TEXT("route.json")))
+	{
+		const TSharedPtr<FJsonObject>* Origin = nullptr;
+		bHasOrigin = RouteJson->TryGetObjectField(TEXT("origin"), Origin)
+			&& (*Origin)->TryGetNumberField(TEXT("lat"), OriginLatitude) && (*Origin)->TryGetNumberField(TEXT("lon"), OriginLongitude);
+	}
+
 	const TSharedPtr<FJsonObject> TrackJson = LoadJson(Route, TEXT("track_graph.json"));
 	if (!TrackJson.IsValid())
 	{
@@ -230,8 +235,14 @@ void AOzRailRouteTrack::BuildScenery()
 	FOzMeshBuilder Detail;
 	OzRail::Scenery::Build(Inputs, Solid, Detail);
 
+	UMaterialInterface* Material = SceneryMaterial.LoadSynchronous();
+	if (Material == nullptr)
+	{
+		UE_LOG(LogOzRail, Warning, TEXT("%s: no scenery material at %s; run Tools/scripts/make_scenery_material.py"), *GetName(), *SceneryMaterial.ToString());
+	}
+
 	// Drawn in the sim frame, fixed to the world like the track.
-	const auto MakeMesh = [this](const TCHAR* Name, const FOzMeshBuilder& Builder, bool bCollision)
+	const auto MakeMesh = [this, Material](const TCHAR* Name, const FOzMeshBuilder& Builder, bool bCollision)
 	{
 		UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(this, Name);
 		Mesh->SetupAttachment(RootComponent);
@@ -241,7 +252,7 @@ void AOzRailRouteTrack::BuildScenery()
 		Mesh->bUseAsyncCooking = true;
 		Mesh->RegisterComponent();
 		Builder.Flush(*Mesh, 0, bCollision);
-		Mesh->SetMaterial(0, SceneryMaterial);
+		Mesh->SetMaterial(0, Material);
 		Mesh->SetCollisionEnabled(bCollision ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 		return Mesh;
 	};
@@ -251,6 +262,13 @@ void AOzRailRouteTrack::BuildScenery()
 	UE_LOG(LogOzRail, Log, TEXT("%s: scenery %s, %d + %d triangles in %.0f ms"), *GetName(),
 		Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)"), Solid.Num(), Detail.Num(),
 		(FPlatformTime::Seconds() - Start) * 1000.0);
+}
+
+bool AOzRailRouteTrack::GetGeoOrigin(double& OutLatitude, double& OutLongitude) const
+{
+	OutLatitude = OriginLatitude;
+	OutLongitude = OriginLongitude;
+	return bHasOrigin;
 }
 
 float AOzRailRouteTrack::GetSpeedLimitKmh(FRailEdgeId Edge) const

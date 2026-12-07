@@ -27,6 +27,7 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual bool GetStartPosition(FRailPosition& OutPosition, int8& OutFacing) const override;
 	virtual float GetSpeedLimitKmh(FRailEdgeId Edge) const override;
+	virtual bool GetGeoOrigin(double& OutLatitude, double& OutLongitude) const override;
 
 	/** Folder under Data/Processed. */
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail")
@@ -51,9 +52,12 @@ public:
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail")
 	bool bScenery = true;
 
-	/** What the scenery is drawn with: lit vertex colours (Tools/scripts/make_scenery_material.py). */
+	/**
+	 * What the scenery is drawn with: lit vertex colours (Tools/scripts/make_scenery_material.py).
+	 * Loaded when the scenery is built, not with the class, so tools can remake it.
+	 */
 	UPROPERTY(EditAnywhere, Category = "OzRail")
-	TObjectPtr<UMaterialInterface> SceneryMaterial;
+	TSoftObjectPtr<UMaterialInterface> SceneryMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/OzTrains/Environment/M_OzVertexColour.M_OzVertexColour")));
 
 protected:
 	virtual bool AddToGraph(FRailGraph& Graph) override;
@@ -81,6 +85,11 @@ private:
 	TObjectPtr<UProceduralMeshComponent> DetailScenery;
 
 	TArray<FPlatform> PlatformOutlines;
+
+	/** route.json's origin, in degrees. */
+	double OriginLatitude = 0.0;
+	double OriginLongitude = 0.0;
+	bool bHasOrigin = false;
 
 	/** Line speeds by graph edge, from OpenStreetMap's maxspeed. */
 	TMap<FRailEdgeId, float> SpeedLimits;
