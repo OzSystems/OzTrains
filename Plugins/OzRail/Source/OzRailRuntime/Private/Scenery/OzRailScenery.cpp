@@ -1,0 +1,1008 @@
+#include "Scenery/OzRailScenery.h"
+
+#include "Dom/JsonObject.h"
+#include "Math/RandomStream.h"
+#include "Scenery/OzMeshBuilder.h"
+#include "Track/RailGraph.h"
+
+namespace OzRail::Scenery
+{
+namespace
+{
+	using FMB = FOzMeshBuilder;
+
+	// Heights in the sim frame, metres. Roads sit at the track's rail top, so
+	// street track shows only its railheads; each layer of paint a few
+	// millimetres above the one below.
+	constexpr double GroundZ = AOzRailTrackActor::RailTopMetres - 0.01;
+	constexpr double SeaZ = GroundZ + 0.0015;
+	constexpr double AreaZ = GroundZ + 0.003;
+	constexpr double FeatureZ = GroundZ + 0.004;
+	constexpr double PathZ = GroundZ + 0.005;
+	constexpr double RoadZ = AOzRailTrackActor::RailTopMetres - 0.003;
+	constexpr double MarkZ = AOzRailTrackActor::RailTopMetres - 0.001;
+	constexpr double KerbZ = GroundZ + 0.15;
+	constexpr double PlatformZ = AOzRailTrackActor::PlatformTopMetres;
+
+	/** Contact wire height above rail top, and pole spacing. */
+	constexpr double WireHeight = 5.8;
+	constexpr double PoleSpacing = 32.0;
+
+	// Palette, sRGB.
+	const FColor Asphalt = FMB::Colour(54, 55, 58);
+	const FColor AsphaltMinor = FMB::Colour(68, 68, 70);
+	const FColor Paint = FMB::Colour(232, 230, 222);
+	const FColor Concrete = FMB::Colour(186, 182, 172);
+	const FColor KerbColour = FMB::Colour(150, 148, 142);
+	const FColor PathColour = FMB::Colour(200, 190, 168);
+	const FColor Steel = FMB::Colour(58, 61, 66);
+	const FColor LightSteel = FMB::Colour(150, 152, 156);
+	const FColor Timber = FMB::Colour(150, 102, 62);
+	const FColor Glass = FMB::Colour(62, 80, 94);
+	const FColor Mandarin = FMB::Colour(240, 118, 28);
+	const FColor Tactile = FMB::Colour(232, 190, 40);
+	const FColor LampGlow = FMB::Colour(255, 244, 222, 1.0f);
+	const FColor ScreenGlow = FMB::Colour(255, 168, 60, 0.85f);
+	const FColor Copper = FMB::Colour(96, 74, 56);
+
+	// --- Reading scenery.json -------------------------------------------------
+
+	TArray<FVector2D> ReadLine(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field)
+	{
+		TArray<FVector2D> Out;
+		const TArray<TSharedPtr<FJsonValue>>* Points = nullptr;
+		if (Object->TryGetArrayField(Field, Points))
+		{
+			Out.Reserve(Points->Num());
+			for (const TSharedPtr<FJsonValue>& Point : *Points)
+			{
+				const TArray<TSharedPtr<FJsonValue>>& XY = Point->AsArray();
+				if (XY.Num() >= 2)
+				{
+					Out.Add(FVector2D(XY[0]->AsNumber(), XY[1]->AsNumber()));
+				}
+			}
+		}
+		return Out;
+	}
+
+	TArray<int32> ReadInts(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field)
+	{
+		TArray<int32> Out;
+		const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+		if (Object->TryGetArrayField(Field, Values))
+		{
+			Out.Reserve(Values->Num());
+			for (const TSharedPtr<FJsonValue>& Value : *Values)
+			{
+				Out.Add(static_cast<int32>(Value->AsNumber()));
+			}
+		}
+		return Out;
+	}
+
+	TArray<TSharedPtr<FJsonObject>> ReadObjects(const TSharedPtr<FJsonObject>& Root, const TCHAR* Field)
+	{
+		TArray<TSharedPtr<FJsonObject>> Out;
+		const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
+		if (Root.IsValid() && Root->TryGetArrayField(Field, Values))
+		{
+			for (const TSharedPtr<FJsonValue>& Value : *Values)
+			{
+				if (Value->Type == EJson::Object)
+				{
+					Out.Add(Value->AsObject());
+				}
+			}
+		}
+		return Out;
+	}
+
+	FColor ReadColour(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, const FColor& Fallback)
+	{
+		FString Hex;
+		if (Object->TryGetStringField(Field, Hex) && Hex.StartsWith(TEXT("#")) && Hex.Len() == 7)
+		{
+			return FMB::Colour(FColor::FromHex(Hex));
+		}
+		return Fallback;
+	}
+
+	FRandomStream StreamAt(const FVector2D& Point)
+	{
+		return FRandomStream(static_cast<int32>(HashCombine(GetTypeHash(FMath::RoundToInt32(Point.X * 10.0)), GetTypeHash(FMath::RoundToInt32(Point.Y * 10.0)))));
+	}
+
+	FVector2D Rotate90(const FVector2D& V)
+	{
+		return FVector2D(-V.Y, V.X);
+	}
+
+	// --- Stations -------------------------------------------------------------
+
+	/** A station's platforms merged into one deck: an island's two faces become one box. */
+	struct FDeck
+	{
+		FVector2D Centre;
+		FVector2D Along;
+		double Length = 0.0;
+		double Width = 0.0;
+
+		FVector2D Across() const { return Rotate90(Along); }
+		FVector2D At(double S, double T) const { return Centre + Along * S + Across() * T; }
+		FVector At(double S, double T, double Z) const { return FVector(At(S, T), Z); }
+
+		bool Contains(const FVector2D& Point, double Margin) const
+		{
+			const FVector2D D = Point - Centre;
+			return FMath::Abs(D.Dot(Along)) <= 0.5 * Length + Margin && FMath::Abs(D.Dot(Across())) <= 0.5 * Width + Margin;
+		}
+	};
+
+	TArray<FDeck> MergeDecks(const TArray<FOzRailPlatform>& Platforms)
+	{
+		TArray<FDeck> Decks;
+		TArray<bool> Used;
+		Used.Init(false, Platforms.Num());
+		for (int32 First = 0; First < Platforms.Num(); ++First)
+		{
+			if (Used[First])
+			{
+				continue;
+			}
+			const FOzRailPlatform& Seed = Platforms[First];
+			const FVector2D Along = Seed.Along.GetSafeNormal();
+			const FVector2D Across = Rotate90(Along);
+			double MinS = TNumericLimits<double>::Max(), MaxS = TNumericLimits<double>::Lowest();
+			double MinT = MinS, MaxT = MaxS;
+			for (int32 Other = First; Other < Platforms.Num(); ++Other)
+			{
+				const FOzRailPlatform& P = Platforms[Other];
+				const bool bSameStation = P.Station == Seed.Station && FVector2D::Distance(P.Centre, Seed.Centre) < 15.0
+					&& FMath::Abs(P.Along.GetSafeNormal().Dot(Along)) > 0.97;
+				if (Other != First && !bSameStation)
+				{
+					continue;
+				}
+				Used[Other] = true;
+				const FVector2D PAlong = P.Along.GetSafeNormal();
+				const FVector2D PAcross = Rotate90(PAlong);
+				for (const double SS : { -0.5, 0.5 })
+				{
+					for (const double TT : { -0.5, 0.5 })
+					{
+						const FVector2D Corner = P.Centre + PAlong * (SS * P.Length) + PAcross * (TT * P.Width) - Seed.Centre;
+						MinS = FMath::Min(MinS, Corner.Dot(Along));
+						MaxS = FMath::Max(MaxS, Corner.Dot(Along));
+						MinT = FMath::Min(MinT, Corner.Dot(Across));
+						MaxT = FMath::Max(MaxT, Corner.Dot(Across));
+					}
+				}
+			}
+			FDeck& Deck = Decks.AddDefaulted_GetRef();
+			Deck.Along = Along;
+			Deck.Centre = Seed.Centre + Along * (0.5 * (MinS + MaxS)) + Across * (0.5 * (MinT + MaxT));
+			Deck.Length = MaxS - MinS;
+			Deck.Width = MaxT - MinT;
+		}
+		return Decks;
+	}
+
+	/** Posts and two rails, along a line at height Base. */
+	void Railing(FMB& Solid, TConstArrayView<FVector> Line, double Height)
+	{
+		for (int32 Index = 1; Index < Line.Num(); ++Index)
+		{
+			const FVector A = Line[Index - 1];
+			const FVector B = Line[Index];
+			const double Length = FVector::Dist(A, B);
+			const int32 Posts = FMath::Max(1, FMath::CeilToInt32(Length / 1.8));
+			for (int32 Post = 0; Post <= Posts; ++Post)
+			{
+				if (Post == 0 && Index > 1)
+				{
+					continue;
+				}
+				const FVector P = FMath::Lerp(A, B, static_cast<double>(Post) / Posts);
+				Solid.Beam(P, P + FVector(0.0, 0.0, Height), 0.05, 0.05, LightSteel);
+			}
+			Solid.Beam(A + FVector(0.0, 0.0, Height), B + FVector(0.0, 0.0, Height), 0.06, 0.05, LightSteel);
+			Solid.Beam(A + FVector(0.0, 0.0, 0.55 * Height), B + FVector(0.0, 0.0, 0.55 * Height), 0.04, 0.04, LightSteel);
+		}
+	}
+
+	/**
+	 * A light rail stop on an island or side platform: edge markings, a
+	 * fabric canopy on a row of columns down the middle, timber screens, a
+	 * ramp down to the street at one end, lights and a departures board.
+	 * Laid out after the G:link Stage 3 stations (Architectus' design: orange
+	 * fabric canopies, timber batten screens, hardwood seats).
+	 */
+	void BuildStation(const FDeck& Deck, double RampEnd, double RampLength, FMB& Solid, FMB& Detail)
+	{
+		const double HalfL = 0.5 * Deck.Length;
+		const double HalfW = 0.5 * Deck.Width;
+		const FVector Up = FVector::UpVector;
+		const FVector Along3(Deck.Along, 0.0);
+
+		// Edges: a pale coping and the yellow tactile warning strip set back from it.
+		for (const double Side : { -1.0, 1.0 })
+		{
+			const TArray<FVector2D> Edge = { Deck.At(-HalfL, Side * (HalfW - 0.12)), Deck.At(HalfL, Side * (HalfW - 0.12)) };
+			Detail.Ribbon(Edge, 0.0, 0.24, PlatformZ + 0.004, Concrete);
+			const TArray<FVector2D> Strip = { Deck.At(-HalfL + 0.3, Side * (HalfW - 0.75)), Deck.At(HalfL - 0.3, Side * (HalfW - 0.75)) };
+			Detail.Ribbon(Strip, 0.0, 0.3, PlatformZ + 0.005, Tactile);
+		}
+
+		// The canopy: columns down the middle carrying a spine, and an orange
+		// membrane that rises across the platform and dips between the columns.
+		// The station's shelter in OpenStreetMap covers the whole platform, so the
+		// canopy runs nearly its full length, leaving the ends open.
+		const double CanopyLength = FMath::Max(0.5 * Deck.Length, Deck.Length - 6.0);
+		const int32 Bays = FMath::Max(1, FMath::RoundToInt32(CanopyLength / 6.0));
+		const double Bay = CanopyLength / Bays;
+		const double Eave = 3.1;
+		const double Rise = 0.45;
+		const double Overhang = FMath::Min(HalfW + 0.25, HalfW * 1.05);
+		for (int32 Column = 0; Column <= Bays; ++Column)
+		{
+			const double S = -0.5 * CanopyLength + Column * Bay;
+			const FVector Foot = Deck.At(S, 0.0, PlatformZ);
+			Solid.Cylinder(Foot, Eave + Rise - 0.05, 0.13, 0.11, 10, Steel);
+			// Arms out to each eave.
+			for (const double Side : { -1.0, 1.0 })
+			{
+				Solid.Beam(Deck.At(S, 0.0, PlatformZ + Eave + Rise - 0.2), Deck.At(S, Side * Overhang, PlatformZ + Eave), 0.09, 0.12, Steel);
+			}
+		}
+		Solid.Beam(Deck.At(-0.5 * CanopyLength, 0.0, PlatformZ + Eave + Rise - 0.12), Deck.At(0.5 * CanopyLength, 0.0, PlatformZ + Eave + Rise - 0.12), 0.16, 0.18, Steel);
+
+		const int32 AcrossSteps = 12;
+		const int32 AlongSteps = Bays * 8;
+		const auto MembraneZ = [&](double S, double T)
+		{
+			const double Arch = 1.0 - FMath::Square(T / Overhang);
+			const double Phase = (S + 0.5 * CanopyLength) / Bay;
+			const double Dip = FMath::Square(FMath::Sin(UE_PI * Phase));
+			return PlatformZ + Eave + Rise * Arch - 0.18 * Dip * Arch;
+		};
+		for (int32 I = 0; I < AlongSteps; ++I)
+		{
+			const double S0 = -0.5 * CanopyLength + CanopyLength * I / AlongSteps;
+			const double S1 = -0.5 * CanopyLength + CanopyLength * (I + 1) / AlongSteps;
+			for (int32 J = 0; J < AcrossSteps; ++J)
+			{
+				const double T0 = -Overhang + 2.0 * Overhang * J / AcrossSteps;
+				const double T1 = -Overhang + 2.0 * Overhang * (J + 1) / AcrossSteps;
+				const FVector A = Deck.At(S0, T0, MembraneZ(S0, T0));
+				const FVector B = Deck.At(S1, T0, MembraneZ(S1, T0));
+				const FVector C = Deck.At(S1, T1, MembraneZ(S1, T1));
+				const FVector D = Deck.At(S0, T1, MembraneZ(S0, T1));
+				FVector Normal = ((C - A) ^ (D - B)).GetSafeNormal();
+				if (Normal.Z < 0.0)
+				{
+					Normal = -Normal;
+				}
+				Detail.Quad(A, B, C, D, Mandarin, Normal);
+			}
+		}
+		// Aluminium edge members along the eaves.
+		for (const double Side : { -1.0, 1.0 })
+		{
+			for (int32 I = 0; I < AlongSteps; ++I)
+			{
+				const double S0 = -0.5 * CanopyLength + CanopyLength * I / AlongSteps;
+				const double S1 = -0.5 * CanopyLength + CanopyLength * (I + 1) / AlongSteps;
+				Detail.Beam(Deck.At(S0, Side * Overhang, MembraneZ(S0, Side * Overhang) - 0.03), Deck.At(S1, Side * Overhang, MembraneZ(S1, Side * Overhang) - 0.03), 0.06, 0.08, LightSteel);
+			}
+		}
+		// Lights under the spine.
+		for (int32 Column = 0; Column < Bays; ++Column)
+		{
+			const double S = -0.5 * CanopyLength + (Column + 0.5) * Bay;
+			Detail.Box(Deck.At(S, 0.0, PlatformZ + Eave + Rise - 0.26), Along3, FVector(1.4, 0.14, 0.04), LampGlow);
+		}
+
+		// Timber batten screens down the middle, between the columns.
+		for (int32 Screen = 0; Screen < Bays; ++Screen)
+		{
+			if (Bays > 2 && (Screen == 0 || Screen == Bays - 1))
+			{
+				continue; // Open at the ends of the canopy.
+			}
+			const double S0 = -0.5 * CanopyLength + Screen * Bay + 0.35;
+			const double S1 = S0 + Bay - 0.7;
+			Solid.Beam(Deck.At(S0, 0.0, PlatformZ + 0.05), Deck.At(S1, 0.0, PlatformZ + 0.05), 0.08, 0.1, Steel);
+			Solid.Beam(Deck.At(S0, 0.0, PlatformZ + 2.25), Deck.At(S1, 0.0, PlatformZ + 2.25), 0.08, 0.06, Steel);
+			for (double S = S0; S <= S1 + 1e-3; S += 0.11)
+			{
+				Solid.Box(Deck.At(S, 0.0, PlatformZ + 1.15), Along3, FVector(0.045, 0.06, 2.2), Timber);
+			}
+		}
+
+		// The ramp down to the street, with handrails.
+		if (RampLength > 0.5)
+		{
+			const double RampWidth = FMath::Min(Deck.Width - 0.6, 3.2);
+			const double Dir = RampEnd >= 0.0 ? 1.0 : -1.0;
+			const double S0 = Dir * HalfL;
+			const double S1 = Dir * (HalfL + RampLength);
+			const double HalfR = 0.5 * RampWidth;
+			const FVector A = Deck.At(S0, -HalfR, PlatformZ);
+			const FVector B = Deck.At(S0, HalfR, PlatformZ);
+			const FVector C = Deck.At(S1, HalfR, GroundZ + 0.01);
+			const FVector D = Deck.At(S1, -HalfR, GroundZ + 0.01);
+			const FVector RampUp = ((C - A) ^ (D - B)).GetSafeNormal() * (((C - A) ^ (D - B)).Z >= 0.0 ? 1.0 : -1.0);
+			Solid.Quad(A, B, C, D, Concrete, RampUp);
+			for (const double Side : { -1.0, 1.0 })
+			{
+				const FVector Top0 = Deck.At(S0, Side * HalfR, PlatformZ);
+				const FVector Top1 = Deck.At(S1, Side * HalfR, GroundZ + 0.01);
+				const FVector Bottom0 = Deck.At(S0, Side * HalfR, GroundZ);
+				const FVector Bottom1 = Deck.At(S1, Side * HalfR, GroundZ);
+				Solid.Quad(Bottom0, Bottom1, Top1, Top0, KerbColour, FVector(Deck.Across() * Side, 0.0));
+				Railing(Solid, { Top0, Top1 }, 1.0);
+			}
+			// The deck's end beside the ramp is closed by railings.
+			for (const double Side : { -1.0, 1.0 })
+			{
+				Railing(Solid, { Deck.At(S0, Side * HalfR, PlatformZ), Deck.At(S0, Side * (HalfW - 0.9), PlatformZ) }, 1.0);
+			}
+			// A station totem at the top of the ramp.
+			const FVector Totem = Deck.At(S0 - Dir * 1.2, HalfW - 0.6, PlatformZ);
+			Solid.Box(Totem + FVector(0.0, 0.0, 1.3), Along3, FVector(0.18, 0.5, 2.6), Steel);
+			Detail.Box(Totem + FVector(0.0, 0.0, 2.35), Along3, FVector(0.2, 0.52, 0.32), Mandarin);
+		}
+		// The far end: a railing across it.
+		{
+			const double Far = RampEnd >= 0.0 ? -HalfL : HalfL;
+			Railing(Solid, { Deck.At(Far, -(HalfW - 0.9), PlatformZ), Deck.At(Far, HalfW - 0.9, PlatformZ) }, 1.0);
+		}
+
+		// Light poles beyond the canopy, and the departures board under it.
+		const double LightAt = 0.5 * CanopyLength + 0.5 * (HalfL - 0.5 * CanopyLength);
+		for (const double S : { -LightAt, LightAt })
+		{
+			const FVector Foot = Deck.At(S, 0.0, PlatformZ);
+			Solid.Cylinder(Foot, 5.2, 0.08, 0.06, 8, Steel);
+			Detail.Box(Foot + FVector(0.0, 0.0, 5.25), Along3, FVector(0.7, 0.25, 0.12), Steel);
+			Detail.Box(Foot + FVector(0.0, 0.0, 5.18), Along3, FVector(0.6, 0.2, 0.03), LampGlow);
+		}
+		const FVector Board = Deck.At(0.5 * Bay, 0.0, PlatformZ + Eave - 0.25);
+		Detail.Box(Board, FVector(Deck.Across(), 0.0), FVector(0.12, 1.6, 0.45), Steel);
+		for (const double Side : { -1.0, 1.0 })
+		{
+			Detail.Box(Board + FVector(Deck.Across() * (Side * 0.065), 0.0), FVector(Deck.Across(), 0.0), FVector(0.01, 1.45, 0.34), ScreenGlow);
+		}
+		Detail.Beam(Board + FVector(0.0, 0.0, 0.22), Deck.At(0.5 * Bay, 0.0, PlatformZ + Eave + Rise - 0.2), 0.05, 0.05, Steel);
+	}
+
+	// --- Furniture --------------------------------------------------------------
+
+	void BuildFurniture(const FString& Kind, const FVector& Foot, const FVector2D& Facing, FMB& Solid, FMB& Detail)
+	{
+		const FVector F(Facing.GetSafeNormal(), 0.0);
+		const FVector L(-F.Y, F.X, 0.0);
+		const auto Z = [](double H) { return FVector(0.0, 0.0, H); };
+
+		if (Kind == TEXT("bench"))
+		{
+			Solid.Box(Foot + Z(0.44), F, FVector(1.8, 0.46, 0.06), Timber);
+			Solid.Box(Foot + Z(0.7) - L * 0.21, F, FVector(1.8, 0.05, 0.38), Timber);
+			for (const double S : { -0.75, 0.75 })
+			{
+				Solid.Box(Foot + F * S + Z(0.22), F, FVector(0.06, 0.42, 0.44), Steel);
+				Solid.Box(Foot + F * S + Z(0.62) + L * 0.0, F, FVector(0.05, 0.4, 0.04), Steel);
+			}
+		}
+		else if (Kind == TEXT("validator"))
+		{
+			Solid.Box(Foot + Z(0.5), F, FVector(0.14, 0.12, 1.0), Steel);
+			Solid.Box(Foot + Z(1.15), F, FVector(0.2, 0.16, 0.32), FMB::Colour(40, 42, 46));
+			Detail.Box(Foot + Z(1.18) + L * 0.081, F, FVector(0.14, 0.005, 0.12), FMB::Colour(120, 220, 160, 0.7f));
+		}
+		else if (Kind == TEXT("ticket_machine"))
+		{
+			Solid.Box(Foot + Z(0.92), F, FVector(0.75, 0.5, 1.84), FMB::Colour(48, 50, 55));
+			Detail.Box(Foot + Z(1.35) + L * 0.252, F, FVector(0.4, 0.005, 0.3), FMB::Colour(150, 200, 255, 0.6f));
+			Detail.Box(Foot + Z(1.8) + L * 0.252, F, FVector(0.7, 0.005, 0.07), Mandarin);
+		}
+		else if (Kind == TEXT("bin"))
+		{
+			Solid.Cylinder(Foot, 0.9, 0.28, 0.3, 10, FMB::Colour(52, 70, 58));
+		}
+		else if (Kind == TEXT("fountain"))
+		{
+			Solid.Box(Foot + Z(0.5), F, FVector(0.3, 0.3, 1.0), LightSteel);
+		}
+		else if (Kind == TEXT("help_phone"))
+		{
+			Solid.Box(Foot + Z(0.75), F, FVector(0.25, 0.2, 1.5), Steel);
+			Detail.Box(Foot + Z(1.3) + L * 0.101, F, FVector(0.18, 0.005, 0.18), FMB::Colour(255, 80, 60, 0.5f));
+		}
+		else if (Kind == TEXT("display"))
+		{
+			Solid.Cylinder(Foot, 2.4, 0.06, 0.06, 8, Steel);
+			Detail.Box(Foot + Z(2.6), L, FVector(0.08, 1.2, 0.4), Steel);
+			Detail.Box(Foot + Z(2.6), L, FVector(0.1, 1.1, 0.3), ScreenGlow);
+		}
+		else if (Kind == TEXT("signals"))
+		{
+			Solid.Cylinder(Foot, 3.6, 0.09, 0.08, 8, Steel);
+			Detail.Box(Foot + Z(3.2), F, FVector(0.3, 0.3, 0.95), FMB::Colour(30, 30, 32));
+			Detail.Box(Foot + Z(3.5) + F * 0.16, F, FVector(0.02, 0.2, 0.2), FMB::Colour(255, 40, 30, 0.8f));
+			Detail.Box(Foot + Z(2.9) + F * 0.16, F, FVector(0.02, 0.2, 0.2), FMB::Colour(20, 40, 25));
+		}
+		else if (Kind == TEXT("bus_stop"))
+		{
+			Solid.Cylinder(Foot, 2.6, 0.04, 0.04, 6, LightSteel);
+			Detail.Box(Foot + Z(2.4), L, FVector(0.03, 0.45, 0.35), FMB::Colour(230, 200, 40));
+		}
+		else if (Kind == TEXT("lamp"))
+		{
+			Solid.Cylinder(Foot, 6.5, 0.1, 0.07, 8, Steel);
+			Detail.Box(Foot + Z(6.5), F, FVector(0.6, 0.25, 0.1), Steel);
+			Detail.Box(Foot + Z(6.44), F, FVector(0.5, 0.2, 0.03), LampGlow);
+		}
+		else if (Kind == TEXT("bike_rack"))
+		{
+			Solid.Beam(Foot + Z(0.0), Foot + Z(0.8), 0.05, 0.05, LightSteel);
+			Solid.Beam(Foot + F * 0.7, Foot + F * 0.7 + Z(0.8), 0.05, 0.05, LightSteel);
+			Solid.Beam(Foot + Z(0.8), Foot + F * 0.7 + Z(0.8), 0.05, 0.05, LightSteel);
+		}
+		else if (Kind == TEXT("flagpole"))
+		{
+			Solid.Cylinder(Foot, 8.0, 0.06, 0.04, 6, LightSteel);
+		}
+	}
+
+	// --- Trees ----------------------------------------------------------------
+
+	void BuildTree(const FString& Kind, const FVector& Foot, FMB& Detail)
+	{
+		FRandomStream Random = StreamAt(FVector2D(Foot));
+		const FColor Bark = FMB::Colour(96, 78, 62);
+		if (Kind == TEXT("pine"))
+		{
+			// Norfolk Island pine: tall, with tiers of flat branches.
+			const double Height = Random.FRandRange(16.0, 24.0);
+			Detail.Cylinder(Foot, Height, 0.32, 0.06, 8, Bark, false);
+			const FColor Needles = FMB::Colour(Random.RandRange(34, 44), Random.RandRange(62, 74), Random.RandRange(38, 46));
+			const int32 Tiers = 8;
+			for (int32 Tier = 0; Tier < Tiers; ++Tier)
+			{
+				const double T = static_cast<double>(Tier) / Tiers;
+				const double Z = Height * (0.22 + 0.74 * T);
+				const double Radius = FMath::Lerp(3.6, 0.7, T) * Random.FRandRange(0.85, 1.1);
+				Detail.Cylinder(Foot + FVector(0.0, 0.0, Z - 0.5), 1.4, Radius, 0.0, 8, Needles);
+			}
+		}
+		else if (Kind == TEXT("palm"))
+		{
+			const double Height = Random.FRandRange(7.0, 10.0);
+			const FVector Lean(Random.FRandRange(-0.4, 0.4), Random.FRandRange(-0.4, 0.4), 0.0);
+			const FVector Top = Foot + Lean + FVector(0.0, 0.0, Height);
+			Detail.Beam(Foot, Top, 0.3, 0.3, Bark);
+			const FColor Fronds = FMB::Colour(76, 112, 52);
+			for (int32 Frond = 0; Frond < 9; ++Frond)
+			{
+				const double Angle = UE_TWO_PI * (Frond + Random.FRand() * 0.5) / 9.0;
+				const FVector D(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+				const FVector Side(-D.Y, D.X, 0.0);
+				const FVector Mid = Top + D * 1.8 + FVector(0.0, 0.0, 0.4);
+				const FVector Tip = Top + D * 3.6 - FVector(0.0, 0.0, 1.3);
+				Detail.Triangle(Top, Mid + Side * 0.45, Mid - Side * 0.45, Fronds);
+				Detail.Triangle(Mid + Side * 0.45, Tip, Mid - Side * 0.45, Fronds);
+			}
+		}
+		else
+		{
+			const double Trunk = Random.FRandRange(2.2, 3.6);
+			const double Radius = Random.FRandRange(2.2, 3.8);
+			Detail.Cylinder(Foot, Trunk + Radius * 0.6, 0.24, 0.16, 7, Bark, false);
+			const FColor Leaves = FMB::Colour(Random.RandRange(58, 82), Random.RandRange(92, 116), Random.RandRange(42, 56));
+			Detail.Ellipsoid(Foot + FVector(0.0, 0.0, Trunk + Radius * 0.75), FVector(Radius, Radius * Random.FRandRange(0.85, 1.0), Radius * 0.8), 5, 9, Leaves);
+		}
+	}
+
+	// --- Streets and ground ----------------------------------------------------
+
+	bool IsMajorRoad(const FString& Kind)
+	{
+		return Kind.StartsWith(TEXT("trunk")) || Kind.StartsWith(TEXT("primary")) || Kind.StartsWith(TEXT("secondary"))
+			|| Kind.StartsWith(TEXT("tertiary")) || Kind == TEXT("motorway");
+	}
+
+	void BuildRoads(const TSharedPtr<FJsonObject>& Root, FMB& Solid, FMB& Detail)
+	{
+		for (const TSharedPtr<FJsonObject>& Road : ReadObjects(Root, TEXT("roads")))
+		{
+			const TArray<FVector2D> Line = ReadLine(Road, TEXT("points"));
+			const FString Kind = Road->GetStringField(TEXT("kind"));
+			const double Width = Road->GetNumberField(TEXT("width"));
+			const int32 Lanes = static_cast<int32>(Road->GetNumberField(TEXT("lanes")));
+			const bool bOneWay = Road->GetBoolField(TEXT("oneway"));
+			const bool bMajor = IsMajorRoad(Kind);
+			Detail.Ribbon(Line, 0.0, Width, RoadZ, bMajor ? Asphalt : AsphaltMinor);
+
+			if (!bMajor && Kind != TEXT("residential"))
+			{
+				continue;
+			}
+			// Lane lines: dashed between lanes one way, solid down the middle of a two-way road.
+			for (int32 Lane = 1; Lane < Lanes; ++Lane)
+			{
+				const double Offset = -0.5 * Width + Width * Lane / Lanes;
+				if (!bOneWay && Lane * 2 == Lanes)
+				{
+					Detail.Ribbon(Line, Offset, 0.1, MarkZ, Paint);
+				}
+				else
+				{
+					Detail.DashedRibbon(Line, Offset, 0.1, MarkZ, 3.0, 9.0, Paint);
+				}
+			}
+			if (bMajor && Width > 5.0)
+			{
+				Detail.Ribbon(Line, 0.5 * Width - 0.3, 0.1, MarkZ, Paint);
+				Detail.Ribbon(Line, -0.5 * Width + 0.3, 0.1, MarkZ, Paint);
+			}
+		}
+
+		for (const TSharedPtr<FJsonObject>& Path : ReadObjects(Root, TEXT("paths")))
+		{
+			const TArray<FVector2D> Line = ReadLine(Path, TEXT("points"));
+			const FString Kind = Path->GetStringField(TEXT("kind"));
+			const double Width = Path->GetNumberField(TEXT("width"));
+			if (Kind == TEXT("crossing"))
+			{
+				// Signalised crossings: a pair of white lines either side of the walk.
+				Detail.Ribbon(Line, 0.5 * Width, 0.2, MarkZ + 0.0005, Paint);
+				Detail.Ribbon(Line, -0.5 * Width, 0.2, MarkZ + 0.0005, Paint);
+			}
+			else if (Kind == TEXT("sidewalk"))
+			{
+				Solid.RaisedRibbon(Line, Width, GroundZ, KerbZ, Concrete, KerbColour);
+			}
+			else
+			{
+				Detail.Ribbon(Line, 0.0, Width, PathZ, Kind == TEXT("steps") ? Concrete : PathColour);
+			}
+		}
+	}
+
+	void BuildAreas(const TSharedPtr<FJsonObject>& Root, FMB& Detail)
+	{
+		static const TMap<FString, TPair<FColor, double>> Covers =
+		{
+			{ TEXT("grass"), { FMB::Colour(92, 124, 62), AreaZ } },
+			{ TEXT("park"), { FMB::Colour(84, 120, 58), AreaZ } },
+			{ TEXT("pitch"), { FMB::Colour(76, 132, 64), FeatureZ } },
+			{ TEXT("playground"), { FMB::Colour(170, 140, 110), FeatureZ } },
+			{ TEXT("pool"), { FMB::Colour(70, 170, 205), FeatureZ } },
+			{ TEXT("water"), { FMB::Colour(40, 96, 124), FeatureZ } },
+			{ TEXT("sand"), { FMB::Colour(228, 210, 168), AreaZ } },
+			{ TEXT("wood"), { FMB::Colour(50, 80, 44), AreaZ } },
+			{ TEXT("scrub"), { FMB::Colour(96, 110, 64), AreaZ } },
+			{ TEXT("rock"), { FMB::Colour(138, 128, 116), AreaZ } },
+			{ TEXT("parking"), { FMB::Colour(78, 78, 80), FeatureZ } },
+			{ TEXT("plaza"), { FMB::Colour(196, 190, 178), FeatureZ } },
+		};
+		for (const TSharedPtr<FJsonObject>& Area : ReadObjects(Root, TEXT("areas")))
+		{
+			const TPair<FColor, double>* Cover = Covers.Find(Area->GetStringField(TEXT("kind")));
+			if (Cover != nullptr)
+			{
+				Detail.Flat(ReadLine(Area, TEXT("outline")), ReadInts(Area, TEXT("triangles")), Cover->Value, Cover->Key);
+			}
+		}
+
+		const TSharedPtr<FJsonObject>* Sea = nullptr;
+		if (Root->TryGetObjectField(TEXT("sea"), Sea))
+		{
+			Detail.Flat(ReadLine(*Sea, TEXT("outline")), ReadInts(*Sea, TEXT("triangles")), SeaZ, FMB::Colour(34, 92, 122));
+		}
+	}
+
+	void BuildBuildings(const TSharedPtr<FJsonObject>& Root, FMB& Solid)
+	{
+		static const TSet<FString> PlainKinds = { TEXT("house"), TEXT("garage"), TEXT("garages"), TEXT("shed"), TEXT("roof"),
+			TEXT("carport"), TEXT("hut"), TEXT("storage_tank"), TEXT("church"), TEXT("shelter") };
+
+		for (const TSharedPtr<FJsonObject>& Building : ReadObjects(Root, TEXT("buildings")))
+		{
+			const TArray<FVector2D> Outline = ReadLine(Building, TEXT("outline"));
+			const TArray<int32> Triangles = ReadInts(Building, TEXT("triangles"));
+			if (Outline.Num() < 3)
+			{
+				continue;
+			}
+			const double Height = Building->GetNumberField(TEXT("height"));
+			const double MinHeight = Building->GetNumberField(TEXT("min_height"));
+			const int32 Levels = FMath::Max(1, static_cast<int32>(Building->GetNumberField(TEXT("levels"))));
+			const FString Kind = Building->GetStringField(TEXT("kind"));
+			const FColor Facade = ReadColour(Building, TEXT("colour"), FMB::Colour(220, 214, 204));
+			const FColor Roof = ReadColour(Building, TEXT("roof_colour"), FMB::Shade(Facade, 0.72f));
+
+			const double Bottom = GroundZ + MinHeight;
+			const double Top = GroundZ + Height;
+			const bool bWindows = Levels >= 2 && !PlainKinds.Contains(Kind) && MinHeight <= 0.0;
+			if (!bWindows)
+			{
+				Solid.Prism(Outline, Triangles, MinHeight > 0.0 ? FMath::Max(Bottom, Top - 0.35) : Bottom, Top, Facade, Roof);
+				continue;
+			}
+
+			// Floors of spandrel and window band, with a parapet above.
+			FRandomStream Random = StreamAt(Outline[0]);
+			const FColor Window = FMB::Shade(Glass, Random.FRandRange(0.85f, 1.25f));
+			const double Floor = (Height - 0.8) / Levels;
+			for (int32 Index = 0; Index < Outline.Num(); ++Index)
+			{
+				const FVector2D& A = Outline[Index];
+				const FVector2D& B = Outline[(Index + 1) % Outline.Num()];
+				const FVector2D Along = B - A;
+				if (Along.SizeSquared() < 1e-4)
+				{
+					continue;
+				}
+				const FVector Out = FVector(Along.Y, -Along.X, 0.0).GetSafeNormal();
+				const auto Band = [&](double Z0, double Z1, const FColor& Colour)
+				{
+					Solid.Quad(FVector(A, Z0), FVector(B, Z0), FVector(B, Z1), FVector(A, Z1), Colour, Out);
+				};
+				const bool bShortWall = Along.Size() < 2.0;
+				for (int32 Level = 0; Level < Levels; ++Level)
+				{
+					const double Z0 = Bottom + Level * Floor;
+					if (bShortWall)
+					{
+						Band(Z0, Z0 + Floor, Facade);
+						continue;
+					}
+					const double Sill = Level == 0 ? 0.3 : 0.95;
+					Band(Z0, Z0 + Sill, Facade);
+					Band(Z0 + Sill, Z0 + Floor - 0.3, Window);
+					Band(Z0 + Floor - 0.3, Z0 + Floor, Facade);
+				}
+				Band(Bottom + Levels * Floor, Top, Facade);
+			}
+			Solid.Flat(Outline, Triangles, Top, Roof);
+		}
+	}
+
+	void BuildShelters(const TSharedPtr<FJsonObject>& Root, FMB& Solid)
+	{
+		for (const TSharedPtr<FJsonObject>& Shelter : ReadObjects(Root, TEXT("shelters")))
+		{
+			if (Shelter->GetStringField(TEXT("on")) == TEXT("platform"))
+			{
+				continue; // The station builds its own canopy.
+			}
+			const TArray<FVector2D> Outline = ReadLine(Shelter, TEXT("outline"));
+			const TArray<int32> Triangles = ReadInts(Shelter, TEXT("triangles"));
+			Solid.Prism(Outline, Triangles, GroundZ + 2.55, GroundZ + 2.7, LightSteel, FMB::Colour(205, 205, 210));
+			const int32 Step = FMath::Max(1, Outline.Num() / 4);
+			for (int32 Index = 0; Index < Outline.Num(); Index += Step)
+			{
+				Solid.Beam(FVector(Outline[Index], KerbZ), FVector(Outline[Index], GroundZ + 2.55), 0.08, 0.08, Steel);
+			}
+		}
+	}
+
+	void BuildBarriers(const TSharedPtr<FJsonObject>& Root, FMB& Solid)
+	{
+		for (const TSharedPtr<FJsonObject>& Barrier : ReadObjects(Root, TEXT("barriers")))
+		{
+			const TArray<FVector2D> Line = ReadLine(Barrier, TEXT("points"));
+			const FString Kind = Barrier->GetStringField(TEXT("kind"));
+			if (Kind == TEXT("wall"))
+			{
+				Solid.RaisedRibbon(Line, 0.25, GroundZ, GroundZ + 1.2, Concrete, Concrete);
+			}
+			else if (Kind == TEXT("hedge"))
+			{
+				Solid.RaisedRibbon(Line, 0.8, GroundZ, GroundZ + 1.2, FMB::Colour(56, 92, 46), FMB::Colour(50, 84, 42));
+			}
+			else
+			{
+				TArray<FVector> Line3;
+				for (const FVector2D& Point : Line)
+				{
+					Line3.Add(FVector(Point, GroundZ));
+				}
+				Railing(Solid, Line3, Kind == TEXT("fence") ? 1.5 : 1.0);
+			}
+		}
+	}
+
+	// --- Overhead line ----------------------------------------------------------
+
+	struct FTrackPoint
+	{
+		FVector2D Position;
+		int32 Edge;
+	};
+
+	/**
+	 * The overhead line. Where two tracks run side by side, a pole stands
+	 * between them with an arm out over each (or, where they are far apart,
+	 * one pole each on the inside, so none stand in the road); a lone track
+	 * has its poles on its left. The contact wire follows every track.
+	 */
+	void BuildOverhead(const FInputs& Inputs, const TArray<FDeck>& Decks, FMB& Solid, FMB& Detail)
+	{
+		const FRailGraph& Graph = *Inputs.Graph;
+		constexpr double RailTop = AOzRailTrackActor::RailTopMetres;
+		constexpr double Wire = RailTop + WireHeight;
+		constexpr double Neighbour = 12.0;
+		constexpr double SharedPoleSpacing = 9.5;
+
+		TArray<FTrackPoint> AllPoints;
+		for (int32 EdgeId = Inputs.FirstEdge; EdgeId < Inputs.EndEdge; ++EdgeId)
+		{
+			for (const FVector& Point : Graph.GetEdge(EdgeId).Centreline)
+			{
+				AllPoints.Add({ FVector2D(Point), EdgeId });
+			}
+		}
+
+		const auto WireAlong = [&](TConstArrayView<FVector> Line)
+		{
+			for (int32 Index = 1; Index < Line.Num(); ++Index)
+			{
+				Detail.Beam(FVector(FVector2D(Line[Index - 1]), Wire), FVector(FVector2D(Line[Index]), Wire), 0.025, 0.025, Copper);
+			}
+		};
+		const auto Pole = [&](const FVector2D& Foot, TConstArrayView<FVector2D> Over)
+		{
+			Solid.Cylinder(FVector(Foot, GroundZ), Wire + 1.4 - GroundZ, 0.15, 0.11, 10, Steel);
+			for (const FVector2D& Track : Over)
+			{
+				const FVector2D Across = (Track - Foot).GetSafeNormal();
+				const FVector Hanger(Track + Across * 0.25, Wire + 0.45);
+				Detail.Beam(FVector(Foot, Wire + 1.1), Hanger, 0.06, 0.06, Steel);
+				Detail.Beam(FVector(Foot, Wire + 0.25), Hanger, 0.05, 0.05, Steel);
+				Detail.Beam(Hanger, FVector(Track + Across * 0.25, Wire), 0.03, 0.03, Steel);
+			}
+		};
+		const auto OnDeck = [&](const FVector2D& Point) { return Decks.ContainsByPredicate([&](const FDeck& Deck) { return Deck.Contains(Point, 0.5); }); };
+
+		for (int32 EdgeId = Inputs.FirstEdge; EdgeId < Inputs.EndEdge; ++EdgeId)
+		{
+			const FRailEdge& Edge = Graph.GetEdge(EdgeId);
+			const double Length = Edge.Length();
+			WireAlong(Edge.Centreline);
+
+			for (double Distance = 0.5 * FMath::Fmod(Length, PoleSpacing); Distance < Length; Distance += PoleSpacing)
+			{
+				FRailPosition Position;
+				Position.Edge = EdgeId;
+				Position.Distance = Distance;
+				const FVector2D Centre(Graph.Locate(Position));
+				const FVector2D Left = Rotate90(FVector2D(Graph.Tangent(Position)).GetSafeNormal());
+
+				const FTrackPoint* Nearest = nullptr;
+				double NearestDistance = Neighbour;
+				for (const FTrackPoint& Other : AllPoints)
+				{
+					const double D = FVector2D::Distance(Other.Position, Centre);
+					if (Other.Edge != EdgeId && D < NearestDistance)
+					{
+						Nearest = &Other;
+						NearestDistance = D;
+					}
+				}
+
+				if (Nearest == nullptr)
+				{
+					const FVector2D Foot = Centre + Left * 2.7;
+					if (!OnDeck(Foot))
+					{
+						Pole(Foot, { Centre });
+					}
+				}
+				else if (NearestDistance <= SharedPoleSpacing)
+				{
+					// One pole between the pair, put up by the lower numbered edge.
+					const FVector2D Foot = 0.5 * (Centre + Nearest->Position);
+					if (EdgeId < Nearest->Edge && !OnDeck(Foot))
+					{
+						Pole(Foot, { Centre, Nearest->Position });
+					}
+				}
+				else
+				{
+					const FVector2D Foot = Centre + (Nearest->Position - Centre).GetSafeNormal() * 2.7;
+					if (!OnDeck(Foot))
+					{
+						Pole(Foot, { Centre });
+					}
+				}
+			}
+		}
+		for (const TArray<FVector>& Line : Inputs.VisualTracks)
+		{
+			WireAlong(Line);
+		}
+	}
+
+	/**
+	 * Embedded track: a concrete slab the rails are set in, under every track
+	 * and through junctions, with each rail's polished head and the dark
+	 * flangeway groove on its inside.
+	 */
+	void BuildTrackForm(const FInputs& Inputs, FMB& Detail)
+	{
+		constexpr double RailTop = AOzRailTrackActor::RailTopMetres;
+		constexpr double HalfGauge = 0.5 * 1.435;
+		const FColor Slab = FMB::Colour(122, 120, 115);
+		const FColor RailSteel = FMB::Colour(112, 106, 100);
+		const FColor RailHead = FMB::Colour(196, 192, 186);
+		const FColor Groove = FMB::Colour(30, 30, 32);
+		const auto SlabAlong = [&](TConstArrayView<FVector> Line)
+		{
+			TArray<FVector2D> Flat;
+			for (const FVector& Point : Line)
+			{
+				Flat.Add(FVector2D(Point));
+			}
+			Detail.Ribbon(Flat, 0.0, 2.9, RailTop - 0.002, Slab);
+			for (const double Side : { -1.0, 1.0 })
+			{
+				Detail.Ribbon(Flat, Side * (HalfGauge - 0.06), 0.045, RailTop - 0.0012, Groove);
+				Detail.Ribbon(Flat, Side * HalfGauge, 0.06, RailTop + 0.0008, RailHead);
+			}
+			return Flat;
+		};
+		if (Inputs.Graph != nullptr)
+		{
+			for (int32 EdgeId = Inputs.FirstEdge; EdgeId < Inputs.EndEdge; ++EdgeId)
+			{
+				SlabAlong(Inputs.Graph->GetEdge(EdgeId).Centreline);
+			}
+		}
+		// Crossovers are not in the graph, so their rails are drawn here.
+		for (const TArray<FVector>& Line : Inputs.VisualTracks)
+		{
+			const TArray<FVector2D> Flat = SlabAlong(Line);
+			for (const double Side : { -0.5 * 1.435, 0.5 * 1.435 })
+			{
+				TArray<FVector2D> LeftEdge, RightEdge;
+				for (int32 Index = 1; Index < Flat.Num(); ++Index)
+				{
+					const FVector2D Normal = Rotate90((Flat[Index] - Flat[Index - 1]).GetSafeNormal());
+					Detail.Beam(FVector(Flat[Index - 1] + Normal * Side, RailTop - 0.075), FVector(Flat[Index] + Normal * Side, RailTop - 0.075), 0.07, 0.15, RailSteel);
+				}
+			}
+		}
+	}
+
+	/** A buffer stop at each dead end: a steel frame over the rails with a yellow beam and a red lamp. */
+	void BuildBufferStops(const FInputs& Inputs, FMB& Solid, FMB& Detail)
+	{
+		constexpr double RailTop = AOzRailTrackActor::RailTopMetres;
+		const FRailGraph& Graph = *Inputs.Graph;
+		for (const int32 Node : Inputs.BufferStops)
+		{
+			for (int32 EdgeId = Inputs.FirstEdge; EdgeId < Inputs.EndEdge; ++EdgeId)
+			{
+				const FRailEdge& Edge = Graph.GetEdge(EdgeId);
+				if ((Edge.StartNode != Node && Edge.EndNode != Node) || Edge.Centreline.Num() < 2)
+				{
+					continue;
+				}
+				const bool bAtEnd = Edge.EndNode == Node;
+				const FVector End = bAtEnd ? Edge.Centreline.Last() : Edge.Centreline[0];
+				const FVector Before = bAtEnd ? Edge.Centreline[Edge.Centreline.Num() - 2] : Edge.Centreline[1];
+				const FVector2D Out = FVector2D(End - Before).GetSafeNormal();
+				const FVector2D Across = Rotate90(Out);
+				const FVector2D Face = FVector2D(End) + Out * 1.0;
+				const FVector Forward(Out, 0.0);
+
+				Solid.Box(FVector(Face, RailTop + 0.75), Forward, FVector(0.3, 2.3, 0.45), Tactile);
+				for (const double Side : { -0.72, 0.72 })
+				{
+					const FVector2D Rail = Face + Across * Side;
+					Solid.Beam(FVector(Rail, RailTop), FVector(Rail, RailTop + 0.95), 0.18, 0.18, Steel);
+					Solid.Beam(FVector(Rail, RailTop + 0.9), FVector(Rail + Out * 1.8, RailTop), 0.14, 0.14, Steel);
+				}
+				Detail.Box(FVector(Face, RailTop + 1.05), Forward, FVector(0.12, 0.25, 0.12), FMB::Colour(255, 40, 30, 0.9f));
+				break;
+			}
+		}
+	}
+}
+
+void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
+{
+	const TArray<FDeck> Decks = MergeDecks(Inputs.Platforms);
+
+	// The station's shelter outline in scenery.json runs past the deck at the end with the ramp.
+	TArray<TArray<FVector2D>> PlatformShelters;
+	for (const TSharedPtr<FJsonObject>& Shelter : ReadObjects(Inputs.Scenery, TEXT("shelters")))
+	{
+		if (Shelter->GetStringField(TEXT("on")) == TEXT("platform"))
+		{
+			PlatformShelters.Add(ReadLine(Shelter, TEXT("outline")));
+		}
+	}
+	for (const FDeck& Deck : Decks)
+	{
+		double RampEnd = 1.0;
+		double RampLength = 5.5;
+		for (const TArray<FVector2D>& Outline : PlatformShelters)
+		{
+			if (Outline.IsEmpty() || !Deck.Contains(Outline[0], 8.0))
+			{
+				continue;
+			}
+			double MinS = 0.0, MaxS = 0.0;
+			for (const FVector2D& Point : Outline)
+			{
+				const double S = (Point - Deck.Centre).Dot(Deck.Along);
+				MinS = FMath::Min(MinS, S);
+				MaxS = FMath::Max(MaxS, S);
+			}
+			const double PastEnd = MaxS - 0.5 * Deck.Length;
+			const double PastStart = -0.5 * Deck.Length - MinS;
+			RampEnd = PastEnd >= PastStart ? 1.0 : -1.0;
+			RampLength = FMath::Clamp(FMath::Max(PastEnd, PastStart), 4.0, 8.0);
+		}
+		BuildStation(Deck, RampEnd, RampLength, Solid, Detail);
+	}
+
+	BuildTrackForm(Inputs, Detail);
+	if (Inputs.Graph != nullptr && Inputs.FirstEdge != INDEX_NONE)
+	{
+		BuildOverhead(Inputs, Decks, Solid, Detail);
+		BuildBufferStops(Inputs, Solid, Detail);
+	}
+
+	const TSharedPtr<FJsonObject>& Root = Inputs.Scenery;
+	if (!Root.IsValid())
+	{
+		return;
+	}
+	BuildAreas(Root, Detail);
+	BuildRoads(Root, Solid, Detail);
+	BuildBuildings(Root, Solid);
+	BuildShelters(Root, Solid);
+	BuildBarriers(Root, Solid);
+
+	for (const TSharedPtr<FJsonValue>& Value : Root->GetArrayField(TEXT("trees")))
+	{
+		const TArray<TSharedPtr<FJsonValue>>& Tree = Value->AsArray();
+		if (Tree.Num() >= 3)
+		{
+			BuildTree(Tree[2]->AsString(), FVector(Tree[0]->AsNumber(), Tree[1]->AsNumber(), GroundZ), Detail);
+		}
+	}
+
+	for (const TSharedPtr<FJsonObject>& Item : ReadObjects(Root, TEXT("furniture")))
+	{
+		const TArray<TSharedPtr<FJsonValue>>* XY = nullptr;
+		if (!Item->TryGetArrayField(TEXT("position"), XY) || XY->Num() < 2)
+		{
+			continue;
+		}
+		const FVector2D Point((*XY)[0]->AsNumber(), (*XY)[1]->AsNumber());
+		const FString On = Item->GetStringField(TEXT("on"));
+		const double Z = On == TEXT("platform") ? PlatformZ : (On == TEXT("sidewalk") ? KerbZ : GroundZ);
+
+		// On a platform things line up with it; elsewhere, any way round.
+		FVector2D Facing(1.0, 0.0);
+		const FDeck* Deck = Decks.FindByPredicate([&](const FDeck& D) { return D.Contains(Point, 1.0); });
+		if (Deck != nullptr)
+		{
+			Facing = Deck->Along;
+		}
+		else
+		{
+			const double Angle = StreamAt(Point).FRandRange(0.0, UE_TWO_PI);
+			Facing = FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
+		}
+		BuildFurniture(Item->GetStringField(TEXT("kind")), FVector(Point, Z), Facing, Solid, Detail);
+	}
+}
+}

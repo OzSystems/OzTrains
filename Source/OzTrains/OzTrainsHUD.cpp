@@ -1,118 +1,243 @@
 #include "OzTrainsHUD.h"
 
-#include "Engine/Canvas.h"
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "OzRailTrackActor.h"
 #include "OzRailTrainActor.h"
+#include "OzRailWorldSubsystem.h"
 #include "OzTrainsCharacter.h"
+#include "UI/SOzTrainsOverlay.h"
+#include "Widgets/SWeakWidget.h"
 
 namespace
 {
-	FString ReverserText(int8 Reverser)
-	{
-		return Reverser > 0 ? TEXT("Forward") : (Reverser < 0 ? TEXT("Reverse") : TEXT("Neutral"));
-	}
+	/** How far ahead to look for the next platform, and how often. */
+	constexpr double NextStopRangeMetres = 3000.0;
+	constexpr double NextStopStepMetres = 2.0;
+	constexpr float NextStopInterval = 0.2f;
 
-	FString DoorText(bool bWanted, float Open)
-	{
-		if (Open >= 1.0f)
-		{
-			return TEXT("open");
-		}
-		if (Open > 0.0f)
-		{
-			return bWanted ? TEXT("opening") : TEXT("closing");
-		}
-		return bWanted ? TEXT("released") : TEXT("closed");
-	}
+	/** How far behind the train an overshot platform still counts as the next stop. */
+	constexpr double OvershootMetres = 20.0;
 
-	FString ControllerText(const FOzRailVehicleNetState& State)
+	/** Stopped within this of a platform's middle counts as having called there. */
+	constexpr double CalledWithinMetres = 20.0;
+}
+
+AOzTrainsHUD::AOzTrainsHUD()
+{
+	PrimaryActorTick.bCanEverTick = true;
+}
+
+void AOzTrainsHUD::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (GEngine != nullptr && GEngine->GameViewport != nullptr)
 	{
-		if (State.Brake > 0.0f)
-		{
-			return FString::Printf(TEXT("Brake %d%%"), FMath::RoundToInt32(State.Brake * 100.0f));
-		}
-		if (State.Power > 0.0f)
-		{
-			return FString::Printf(TEXT("Power %d%%"), FMath::RoundToInt32(State.Power * 100.0f));
-		}
-		return TEXT("Coast");
+		Overlay = SNew(SOzTrainsOverlay).HUD(this);
+		OverlayContainer = SNew(SWeakWidget).PossiblyNullContent(Overlay);
+		GEngine->GameViewport->AddViewportWidgetContent(OverlayContainer.ToSharedRef(), 10);
 	}
 }
 
-void AOzTrainsHUD::DrawHUD()
+void AOzTrainsHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	Super::DrawHUD();
-
-	const AOzTrainsCharacter* Player = Cast<AOzTrainsCharacter>(GetOwningPawn());
-	if (Player == nullptr || GEngine == nullptr)
+	if (OverlayContainer.IsValid() && GEngine != nullptr && GEngine->GameViewport != nullptr)
 	{
-		return;
+		GEngine->GameViewport->RemoveViewportWidgetContent(OverlayContainer.ToSharedRef());
 	}
+	OverlayContainer.Reset();
+	Overlay.Reset();
+	Super::EndPlay(EndPlayReason);
+}
 
-	UFont* Font = GEngine->GetMediumFont();
-	UFont* Small = GEngine->GetSmallFont();
-	const FLinearColor Text(0.95f, 0.95f, 0.95f);
-	const FLinearColor Hint(0.7f, 0.7f, 0.7f);
-	const FLinearColor Warning(1.0f, 0.3f, 0.2f);
-	const float Left = 40.0f;
-	float Y = 40.0f;
-	const float Line = 26.0f;
+void AOzTrainsHUD::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
 
-	const AOzRailTrainActor* Train = Player->GetTrain();
+	if (PlayerOwner != nullptr && PlayerOwner->WasInputKeyJustPressed(EKeys::H))
+	{
+		Data.bShowKeys = !Data.bShowKeys;
+	}
+	Gather(DeltaSeconds);
+}
+
+void AOzTrainsHUD::Gather(float DeltaSeconds)
+{
+	const AOzTrainsCharacter* Player = Cast<AOzTrainsCharacter>(GetOwningPawn());
+	const AOzRailTrainActor* Train = Player != nullptr ? Player->GetTrain() : nullptr;
+
+	Data.bHasTrain = Train != nullptr;
 	if (Train == nullptr)
 	{
-		DrawText(TEXT("Waiting for a train..."), Text, Left, Y, Font);
+		Data.bSeated = Data.bDriving = Data.bSeatInReach = Data.bCabDoorInReach = false;
 		return;
 	}
 
-	// On foot: say what F would do here.
-	if (Player->GetSeat() == INDEX_NONE)
-	{
-		float PromptY = Canvas->ClipY * 0.6f;
-		const int32 InReach = Player->GetSeatInReach();
-		if (InReach != INDEX_NONE)
-		{
-			DrawText(TEXT("F  sit in the driver's seat"), Text, Canvas->ClipX * 0.5f - 110.0f, PromptY, Font);
-			PromptY += Line;
-		}
-		const int32 Door = Player->GetCabDoorInReach();
-		if (Door != INDEX_NONE)
-		{
-			DrawText(Train->IsCabDoorOpen(Door) ? TEXT("E  close the cab door") : TEXT("E  open the cab door"), Text, Canvas->ClipX * 0.5f - 110.0f, PromptY, Font);
-		}
-		DrawText(TEXT("WASD  walk    Space  jump    Mouse  look    E  cab door    F  sit, in the cab"), Hint, Left, Canvas->ClipY - 40.0f, Small);
-		return;
-	}
+	Data.bSeated = Player->GetSeat() != INDEX_NONE;
+	Data.bDriving = Player->IsDriving();
 
-	// Seated: what the vehicle is doing, as the sim reports it.
+	const int32 Door = Data.bSeated ? INDEX_NONE : Player->GetCabDoorInReach();
+	Data.bSeatInReach = !Data.bSeated && Player->GetSeatInReach() != INDEX_NONE;
+	Data.bCabDoorInReach = Door != INDEX_NONE;
+	Data.bCabDoorOpen = Door != INDEX_NONE && Train->IsCabDoorOpen(Door);
+
 	const FOzRailVehicleNetState& State = Train->GetVehicleState();
-	const float SpeedKmh = FMath::Abs(State.Speed) * 3.6f;
-	DrawText(FString::Printf(TEXT("%3.0f km/h"), SpeedKmh), Text, Left, Y, Font, 2.0f);
-	Y += Line * 2.2f;
-
-	// The vehicle's controls, not this player's: in a shared cab everyone sees the driver's.
-	DrawText(FString::Printf(TEXT("Master controller  %s"), *ControllerText(State)), Text, Left, Y, Font);
-	Y += Line;
-	DrawText(FString::Printf(TEXT("Reverser           %s"), *ReverserText(State.Reverser)), Text, Left, Y, Font);
-	Y += Line;
-	DrawText(FString::Printf(TEXT("Doors              left %s, right %s"), *DoorText(State.bDoorsOpenLeft, State.DoorsLeft),
-		*DoorText(State.bDoorsOpenRight, State.DoorsRight)), Text, Left, Y, Font);
-	Y += Line;
-	if (State.bEmergency)
+	Data.SpeedKmh = FMath::Abs(State.Speed) * 3.6f;
+	Data.MaxSpeedKmh = static_cast<float>(Train->GetSpec().MaxSpeedMps * 3.6);
+	Data.SpeedLimitKmh = 0.0f;
+	for (TActorIterator<AOzRailTrackActor> It(GetWorld()); It && Data.SpeedLimitKmh <= 0.0f; ++It)
 	{
-		DrawText(TEXT("EMERGENCY BRAKE"), Warning, Left, Y, Font);
-		Y += Line;
+		Data.SpeedLimitKmh = It->GetSpeedLimitKmh(State.Edge);
+	}
+	Data.Power = State.Power;
+	Data.Brake = State.Brake;
+	Data.bEmergency = State.bEmergency;
+	Data.Reverser = State.Reverser;
+	Data.bDoorsWantedLeft = State.bDoorsOpenLeft;
+	Data.bDoorsWantedRight = State.bDoorsOpenRight;
+	Data.DoorsLeft = State.DoorsLeft;
+	Data.DoorsRight = State.DoorsRight;
+	Data.Lever = Player->GetMasterController();
+
+	// Acceleration along the direction of travel, smoothed so the reading is steady.
+	const float Speed = FMath::Abs(State.Speed);
+	if (bHasLastSpeed && DeltaSeconds > 0.0f)
+	{
+		const float Raw = (Speed - LastSpeed) / DeltaSeconds;
+		Data.AccelerationMps2 = FMath::Lerp(Data.AccelerationMps2, Raw, FMath::Clamp(DeltaSeconds * 4.0f, 0.0f, 1.0f));
+	}
+	LastSpeed = Speed;
+	bHasLastSpeed = true;
+
+	Data.DriverEyeMetres = Train->DriverEyeMetres + Player->GetSeatNudgeMetres();
+	Data.bSeatNudged = !Player->GetSeatNudgeMetres().IsNearlyZero();
+
+	NextStopTimer -= DeltaSeconds;
+	if (NextStopTimer <= 0.0f)
+	{
+		NextStopTimer = NextStopInterval;
+		UpdateNextStop(*Train);
+	}
+}
+
+void AOzTrainsHUD::UpdateNextStop(const AOzRailTrainActor& Train)
+{
+	Data.bHasNextStop = false;
+
+	const UOzRailWorldSubsystem* Rail = GetWorld() ? GetWorld()->GetSubsystem<UOzRailWorldSubsystem>() : nullptr;
+	if (Rail == nullptr)
+	{
+		return;
+	}
+	const FRailGraph& Graph = Rail->GetSim().GetGraph();
+	const FOzRailVehicleNetState& State = Train.GetVehicleState();
+	if (!Graph.IsValidEdge(State.Edge))
+	{
+		return;
 	}
 
-	Y += Line;
-	if (Player->IsDriving())
+	TArray<const FOzRailPlatform*> Platforms;
+	for (TActorIterator<AOzRailTrackActor> It(GetWorld()); It; ++It)
 	{
-		DrawText(TEXT("W/S  power / brake    X  coast    R/V  reverser    E  emergency brake    Q/P  left / right doors    F  stand up"), Hint, Left, Y, Small);
+		for (const FOzRailPlatform& Platform : It->GetPlatforms())
+		{
+			Platforms.Add(&Platform);
+		}
 	}
-	Y += Line;
+	if (Platforms.IsEmpty())
+	{
+		return;
+	}
 
-	// Where this seat is, so the right numbers can go into config for a new model.
-	const FVector Eye = Train->DriverEyeMetres + Player->GetSeatNudgeMetres();
-	DrawText(FString::Printf(TEXT("Driver's eye  X %.2f  Y %.2f  Z %.2f m    Arrows, PgUp/PgDn  move    Home  reset"),
-		Eye.X, Eye.Y, Eye.Z), Hint, Left, Y, Small);
+	// Start a little behind the train, so an overshoot still shows (as a negative distance).
+	FRailPosition Position;
+	Position.Edge = State.Edge;
+	Position.Distance = State.Distance;
+	int8 Facing = State.Facing;
+	double Along = 0.0;
+	for (double Back = 0.0; Back < OvershootMetres; Back += NextStopStepMetres)
+	{
+		if (!Graph.Move(Position, Facing, -NextStopStepMetres))
+		{
+			break;
+		}
+		Along -= NextStopStepMetres;
+	}
+
+	const auto Key = [](const FOzRailPlatform& Platform) { return Platform.Station + TEXT("|") + Platform.Number; };
+	const bool bStopped = FMath::Abs(State.Speed) < FRailVehicle::StandstillSpeed;
+	bool bServedSeen = false;
+
+	// Walk forward until the track passes level with a platform's middle, close beside it.
+	while (Along < NextStopRangeMetres)
+	{
+		FRailPosition Next = Position;
+		int8 NextFacing = Facing;
+		const bool bMoved = Graph.Move(Next, NextFacing, NextStopStepMetres);
+		const FVector2D A(Graph.Locate(Position));
+		const FVector2D B(Graph.Locate(Next));
+		const FVector2D Step = B - A;
+		const double StepLength = Step.Size();
+		if (StepLength < KINDA_SMALL_NUMBER)
+		{
+			return;
+		}
+
+		const FOzRailPlatform* Best = nullptr;
+		double BestLateral = TNumericLimits<double>::Max();
+		double BestAt = 0.0;
+		for (const FOzRailPlatform* Platform : Platforms)
+		{
+			const double T = (Platform->Centre - A).Dot(Step) / (StepLength * StepLength);
+			if (T < 0.0 || T >= 1.0)
+			{
+				continue;
+			}
+			const double Lateral = FVector2D::Distance(A + Step * T, Platform->Centre);
+			if (Lateral < 0.5 * Platform->Width + 3.0 && Lateral < BestLateral)
+			{
+				Best = Platform;
+				BestLateral = Lateral;
+				BestAt = Along + StepLength * T;
+			}
+		}
+		// The platform just called at drops out until the train has left it behind.
+		if (Best != nullptr && bStopped && FMath::Abs(BestAt) <= CalledWithinMetres)
+		{
+			ServedPlatform = Key(*Best);
+		}
+		if (Best != nullptr && Key(*Best) == ServedPlatform)
+		{
+			bServedSeen = true;
+			Best = nullptr;
+		}
+		if (Best != nullptr)
+		{
+			if (!bServedSeen)
+			{
+				ServedPlatform.Reset();
+			}
+			Data.bHasNextStop = true;
+			Data.NextStation = Best->Station;
+			Data.NextPlatform = Best->Number;
+			Data.NextStopMetres = static_cast<float>(BestAt);
+			return;
+		}
+
+		if (!bMoved)
+		{
+			break;
+		}
+		Position = Next;
+		Facing = NextFacing;
+		Along += StepLength;
+	}
+	if (!bServedSeen)
+	{
+		ServedPlatform.Reset();
+	}
 }

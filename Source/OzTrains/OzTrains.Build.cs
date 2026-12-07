@@ -15,5 +15,14 @@ public class OzTrains : ModuleRules
 			"OzRailCore",
 			"OzRailRuntime"
 		});
+
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"Slate",
+			"SlateCore"
+		});
+
+		// So UI/ files can include headers at the module root and each other by module-relative path.
+		PrivateIncludePaths.Add(ModuleDirectory);
 	}
 }

@@ -171,11 +171,25 @@ The cab is through the door in the middle of its back wall.
 | Arrows, PgUp / PgDn | Nudge your seat position; Home resets it |
 | F | Stand up |
 
+H hides or shows the key guide, on foot or seated.
+
+The driver's display along the bottom shows the speed (with the line speed
+as a sign and a gold mark on the dial, from OpenStreetMap), the master
+controller with your lever beside what is applied, the reverser, each side's
+doors, whether traction is available and why not, and the next platform
+ahead with a gauge for stopping the tram's middle level with the
+platform's.
+
 The tram starts with the brake fully on and the reverser in neutral: press R,
 then hold W. With any door open there is no traction and the brake is held on.
 The platform is on the right as the tram starts, so P opens the doors to it.
 Running north from Burleigh Heads the track ends after about 1.7 km, and the
 tram stops dead there.
+
+For testing, `-StartInCab` starts you in the driver's seat, `-StartLever=0.5`
+(with it) sets the reverser forward and the lever there, and
+`-StartAt=X,Y,Z,Bearing,Pitch` starts you at a viewpoint in route metres from
+the station (above 3 m you hover).
 
 The seat nudge is for fitting a new model: the HUD shows where the eye ends
 up, and those numbers go into `TestTrainDriverEye` in
@@ -236,7 +250,19 @@ one go.
     run that state forward at its speed until the next update.
 - `OzTrains` (game module): game mode; a first-person character that walks
   in and around the tram, sits in cab seats, and sends control requests to
-  the host; and a text HUD.
+  the host; and the HUD, a Slate overlay (`UI/SOzTrainsOverlay`) drawn from
+  numbers the HUD actor gathers.
+- Burleigh Heads around the track, built at load from
+  `Data/Processed/glink/scenery.json` by `OzRailRuntime`'s scenery builder
+  (procedural meshes in one vertex-coloured material,
+  `Tools/scripts/make_scenery_material.py`): streets with lane markings,
+  footpaths, 341 buildings at their OSM heights, parks, the beach and sea,
+  Norfolk Island pines, shelters and street furniture. The station follows
+  the Stage 3 design: island platform, orange fabric canopy on steel columns,
+  timber batten screens, tactile edges, validators, ticket machine, ramp to
+  the signalised crossing. Track is embedded in a concrete slab, with the
+  crossovers drawn, buffer stops at the dead ends, and the overhead line on
+  poles between the tracks.
 - `OzTrainsLoadingScreen`: the loading screen over map loads, startup
   included, with a tip and a pulsing "LOADING". It stays up for at least
   `StartupMinimumSeconds` in `Config/DefaultGame.ini`. Its art, and the Windows
@@ -261,8 +287,14 @@ one go.
   `Plugins/`, so it stays out of the repo.
 - **Real vehicle figures**: mass, tractive effort and braking rates for the
   Flexity 2, with sources, in `Docs/rolling-stock/flexity2.md`.
-- **Points, signals and a real route**: the next sim pieces, then the
-  `Data/Processed` importer for G:link track.
+- **Points and signals**: the next sim pieces. Until points exist the
+  Burleigh Heads crossovers are drawn but cannot be driven over, so a tram
+  that runs into the terminus can only come back out on the same track.
+- **Things OpenStreetMap does not say**: platform height, canopy size, pole
+  positions and the track's surface are informed guesses (see
+  `Plugins/OzRail/Source/OzRailRuntime/Private/Scenery/OzRailScenery.cpp`);
+  replace them with survey or design figures when we have them. Ground is
+  flat until elevation is added.
 - **Steam sessions**: hosting and joining through Steam, in
   `Source/OzTrains/Online`.
 - **Input assets**: the cab reads keys directly. Move to Enhanced Input once

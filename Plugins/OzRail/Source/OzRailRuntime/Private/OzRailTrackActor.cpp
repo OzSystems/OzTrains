@@ -78,8 +78,8 @@ AOzRailTrackActor::AOzRailTrackActor()
 	Sleepers = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("Sleepers"));
 	Setup(Sleepers, false);
 
-	Platforms = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("Platforms"));
-	Setup(Platforms, true);
+	PlatformBoxes = CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("Platforms"));
+	Setup(PlatformBoxes, true);
 }
 
 void AOzRailTrackActor::BeginPlay()
@@ -119,7 +119,7 @@ bool AOzRailTrackActor::EnsureBuilt()
 	Tint(Ground, FLinearColor(0.16f, 0.22f, 0.12f));
 	Tint(Rails, FLinearColor(0.25f, 0.23f, 0.22f));
 	Tint(Sleepers, FLinearColor(0.35f, 0.33f, 0.30f));
-	Tint(Platforms, FLinearColor(0.55f, 0.55f, 0.52f));
+	Tint(PlatformBoxes, FLinearColor(0.55f, 0.55f, 0.52f));
 	DrawTrack();
 	AddScenery();
 	return true;
@@ -166,11 +166,14 @@ void AOzRailTrackActor::DrawTrack()
 	Sleepers->AddInstances(SleeperInstances, false, true);
 }
 
-void AOzRailTrackActor::AddPlatform(const FVector2D& Centre, const FVector2D& Along, double Length, double Width)
+void AOzRailTrackActor::AddPlatform(const FOzRailPlatform& Platform)
 {
-	const FVector Direction(Along.GetSafeNormal(), 0.0);
-	Platforms->AddInstance(BoxTransform(FVector(Centre, 0.5 * PlatformTopMetres), Direction, FVector(Length, Width, PlatformTopMetres)), true);
+	const FVector Direction(Platform.Along.GetSafeNormal(), 0.0);
+	PlatformBoxes->AddInstance(BoxTransform(FVector(Platform.Centre, 0.5 * PlatformTopMetres), Direction,
+		FVector(Platform.Length, Platform.Width, PlatformTopMetres)), true);
+	Platforms.Add(Platform);
 }
+
 
 void AOzRailTrackActor::SetGround(const FVector2D& Centre, const FVector2D& Size, double Z)
 {

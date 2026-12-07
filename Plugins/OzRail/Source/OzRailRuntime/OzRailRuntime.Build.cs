@@ -17,7 +17,8 @@ public class OzRailRuntime : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"Json"
+			"Json",
+			"ProceduralMeshComponent"
 		});
 	}
 }

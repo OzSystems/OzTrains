@@ -6,6 +6,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+#include "Misc/CommandLine.h"
 #include "Net/UnrealNetwork.h"
 #include "OzRailCoordinates.h"
 #include "OzRailLog.h"
@@ -123,6 +124,7 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 		ReadSeatedInput(PlayerController, DeltaSeconds);
 		if (IsDriving())
 		{
+			ApplyStartLever();
 			ReadDrivingInput(PlayerController, DeltaSeconds);
 			SendControlsIfChanged();
 		}
@@ -166,6 +168,54 @@ void AOzTrainsCharacter::BoardOnce()
 		PlayerController->ClientSetRotation(Facing);
 	}
 	UE_LOG(LogOzRail, Log, TEXT("%s boarded %s"), *GetName(), *Train->GetName());
+
+	// For testing: -StartInCab puts the host's own player straight in the driver's seat.
+	if (IsLocallyControlled() && FParse::Param(FCommandLine::Get(), TEXT("StartInCab")) && Train->TrySit(this, 0))
+	{
+		Seat = 0;
+		ApplySeat();
+	}
+
+	// For testing: -StartAt=X,Y,Z,Bearing,Pitch puts the host's own player at a viewpoint, in route
+	// metres with a compass bearing in degrees. High up, they hover there.
+	FString StartAt;
+	if (IsLocallyControlled() && FParse::Value(FCommandLine::Get(), TEXT("StartAt="), StartAt, false))
+	{
+		TArray<FString> Parts;
+		StartAt.ParseIntoArray(Parts, TEXT(","));
+		if (Parts.Num() >= 3)
+		{
+			const FVector Sim(FCString::Atod(*Parts[0]), FCString::Atod(*Parts[1]), FCString::Atod(*Parts[2]));
+			const double Bearing = Parts.Num() > 3 ? FCString::Atod(*Parts[3]) : 0.0;
+			const double Pitch = Parts.Num() > 4 ? FCString::Atod(*Parts[4]) : 0.0;
+			const FRotator View(Pitch, Bearing - 90.0, 0.0);
+			TeleportTo(OzRail::SimToUnreal(Sim), FRotator(0.0, View.Yaw, 0.0));
+			if (Sim.Z > 3.0)
+			{
+				GetCharacterMovement()->SetMovementMode(MOVE_Flying);
+			}
+			if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
+			{
+				PlayerController->ClientSetRotation(View);
+			}
+		}
+	}
+}
+
+void AOzTrainsCharacter::ApplyStartLever()
+{
+	// For testing, with -StartInCab: -StartLever=0.5 sets the reverser forward and the lever there.
+	if (bStartLeverApplied)
+	{
+		return;
+	}
+	bStartLeverApplied = true;
+	float Lever = 0.0f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("StartLever="), Lever))
+	{
+		MasterController = FMath::Clamp(Lever, -1.0f, 1.0f);
+		Reverser = 1;
+	}
 }
 
 void AOzTrainsCharacter::ServerToggleSeat_Implementation()

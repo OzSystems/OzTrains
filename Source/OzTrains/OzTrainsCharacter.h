@@ -64,6 +64,7 @@ private:
 	void ReadSeatedInput(APlayerController* PlayerController, float DeltaSeconds);
 	void ReadDrivingInput(APlayerController* PlayerController, float DeltaSeconds);
 	void SendControlsIfChanged();
+	void ApplyStartLever();
 
 	UFUNCTION(Server, Reliable)
 	void ServerToggleSeat();
@@ -95,6 +96,7 @@ private:
 	bool bEmergency = false;
 	bool bDoorsOpenLeft = false;
 	bool bDoorsOpenRight = false;
+	bool bStartLeverApplied = false;
 	FOzRailControlRequest LastSent;
 	bool bHasSent = false;
 

@@ -32,9 +32,14 @@ void AOzRailTestTrack::AddScenery()
 
 	// South of the southern straight, from its west end: the train starts here
 	// heading east, so this is on its right.
-	AddPlatform(
-		FVector2D(-0.5 * StraightLengthMetres + 0.5 * PlatformLength, -RadiusMetres - PlatformEdgeFromCentre - 0.5 * PlatformWidth),
-		FVector2D(1.0, 0.0), PlatformLength, PlatformWidth);
+	FOzRailPlatform Platform;
+	Platform.Station = TEXT("Test Oval");
+	Platform.Number = TEXT("1");
+	Platform.Centre = FVector2D(-0.5 * StraightLengthMetres + 0.5 * PlatformLength, -RadiusMetres - PlatformEdgeFromCentre - 0.5 * PlatformWidth);
+	Platform.Along = FVector2D(1.0, 0.0);
+	Platform.Length = PlatformLength;
+	Platform.Width = PlatformWidth;
+	AddPlatform(Platform);
 }
 
 bool AOzRailTestTrack::GetStartPosition(FRailPosition& OutPosition, int8& OutFacing) const

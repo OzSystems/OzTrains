@@ -1,6 +1,12 @@
 #include "OzRailRouteTrack.h"
 
 #include "Dom/JsonObject.h"
+#include "HAL/PlatformTime.h"
+#include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
+#include "Scenery/OzMeshBuilder.h"
+#include "Scenery/OzRailScenery.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Net/UnrealNetwork.h"
@@ -30,6 +36,12 @@ namespace
 	}
 }
 
+AOzRailRouteTrack::AOzRailRouteTrack()
+{
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Material(TEXT("/Game/OzTrains/Environment/M_OzVertexColour.M_OzVertexColour"));
+	SceneryMaterial = Material.Object;
+}
+
 void AOzRailRouteTrack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
@@ -38,6 +50,7 @@ void AOzRailRouteTrack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME_CONDITION(AOzRailRouteTrack, StartPlatform, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AOzRailRouteTrack, bStartNorthbound, COND_InitialOnly);
 	DOREPLIFETIME_CONDITION(AOzRailRouteTrack, bGroundPlane, COND_InitialOnly);
+	DOREPLIFETIME_CONDITION(AOzRailRouteTrack, bScenery, COND_InitialOnly);
 }
 
 bool AOzRailRouteTrack::AddToGraph(FRailGraph& Graph)
@@ -48,7 +61,8 @@ bool AOzRailRouteTrack::AddToGraph(FRailGraph& Graph)
 		return false;
 	}
 
-	// File node ids to graph node ids. The file lists them in id order.
+	// File node and edge ids to graph ids. The file lists them in id order.
+	const FRailEdgeId FirstFileEdge = Graph.NumEdges();
 	TArray<FRailNodeId> Nodes;
 	for (const TSharedPtr<FJsonValue>& Node : TrackJson->GetArrayField(TEXT("nodes")))
 	{
@@ -65,7 +79,37 @@ bool AOzRailRouteTrack::AddToGraph(FRailGraph& Graph)
 		{
 			Points.Add(ReadPoint(Point));
 		}
-		Graph.AddEdge(Nodes[static_cast<int32>(Edge->GetNumberField(TEXT("start")))], Nodes[static_cast<int32>(Edge->GetNumberField(TEXT("end")))], Points);
+		const FRailEdgeId Added = Graph.AddEdge(Nodes[static_cast<int32>(Edge->GetNumberField(TEXT("start")))], Nodes[static_cast<int32>(Edge->GetNumberField(TEXT("end")))], Points);
+		double Limit = 0.0;
+		if (Edge->TryGetNumberField(TEXT("maxspeed_kmh"), Limit) && Limit > 0.0)
+		{
+			SpeedLimits.Add(Added, static_cast<float>(Limit));
+		}
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* Buffers = nullptr;
+	if (TrackJson->TryGetArrayField(TEXT("buffer_stops"), Buffers))
+	{
+		for (const TSharedPtr<FJsonValue>& Node : *Buffers)
+		{
+			const int32 FileNode = static_cast<int32>(Node->AsNumber());
+			if (Nodes.IsValidIndex(FileNode))
+			{
+				BufferStopNodes.Add(Nodes[FileNode]);
+			}
+		}
+	}
+	const TArray<TSharedPtr<FJsonValue>>* Visual = nullptr;
+	if (TrackJson->TryGetArrayField(TEXT("visual_only"), Visual))
+	{
+		for (const TSharedPtr<FJsonValue>& Way : *Visual)
+		{
+			TArray<FVector>& Line = VisualTracks.AddDefaulted_GetRef();
+			for (const TSharedPtr<FJsonValue>& Point : Way->AsObject()->GetArrayField(TEXT("points")))
+			{
+				Line.Add(ReadPoint(Point));
+			}
+		}
 	}
 
 	if (const TSharedPtr<FJsonObject> StopsJson = LoadJson(Route, TEXT("stops.json")))
@@ -75,6 +119,18 @@ bool AOzRailRouteTrack::AddToGraph(FRailGraph& Graph)
 			const TSharedPtr<FJsonObject> Stop = StopValue->AsObject();
 			FPlatform& Platform = PlatformOutlines.AddDefaulted_GetRef();
 			Platform.Name = Stop->GetStringField(TEXT("name"));
+			Stop->TryGetStringField(TEXT("platform"), Platform.Number);
+			const TSharedPtr<FJsonObject>* StopPoint = nullptr;
+			if (Stop->TryGetObjectField(TEXT("stop"), StopPoint))
+			{
+				const FRailEdgeId Edge = FirstFileEdge + static_cast<int32>((*StopPoint)->GetNumberField(TEXT("edge")));
+				if (Graph.IsValidEdge(Edge))
+				{
+					Platform.Stop.Edge = Edge;
+					Platform.Stop.Distance = FMath::Clamp((*StopPoint)->GetNumberField(TEXT("distance")), 0.0, Graph.GetEdge(Edge).Length());
+					Platform.bHasStop = true;
+				}
+			}
 			for (const TSharedPtr<FJsonValue>& Point : Stop->GetArrayField(TEXT("outline")))
 			{
 				Platform.Outline.Add(FVector2D(ReadPoint(Point)));
@@ -131,10 +187,16 @@ void AOzRailRouteTrack::AddScenery()
 	{
 		if (Platform.Outline.Num() >= 3)
 		{
-			FVector2D Centre, Along;
-			double Length, Width;
-			Platform.FitBox(Centre, Along, Length, Width);
-			AddPlatform(Centre, Along, Length, Width);
+			FOzRailPlatform Info;
+			Platform.FitBox(Info.Centre, Info.Along, Info.Length, Info.Width);
+			// "Burleigh Heads station, platform 1": the station is the part before the comma.
+			Info.Station = Platform.Name;
+			Info.Station.Split(TEXT(","), &Info.Station, nullptr);
+			Info.Station.RemoveFromEnd(TEXT(" station"));
+			Info.Number = Platform.Number;
+			Info.Stop = Platform.Stop;
+			Info.bHasStop = Platform.bHasStop;
+			AddPlatform(Info);
 		}
 	}
 
@@ -144,6 +206,57 @@ void AOzRailRouteTrack::AddScenery()
 		const FVector2D Margin(300.0, 300.0);
 		SetGround(TrackBounds.GetCenter(), TrackBounds.GetSize() + 2.0 * Margin, RailTopMetres - 0.01);
 	}
+
+	if (bScenery)
+	{
+		BuildScenery();
+	}
+}
+
+void AOzRailRouteTrack::BuildScenery()
+{
+	const double Start = FPlatformTime::Seconds();
+
+	OzRail::Scenery::FInputs Inputs;
+	Inputs.Scenery = LoadJson(Route, TEXT("scenery.json"));
+	Inputs.Platforms = GetPlatforms();
+	Inputs.Graph = GetGraph();
+	Inputs.FirstEdge = FirstEdge;
+	Inputs.EndEdge = EndEdge;
+	Inputs.VisualTracks = VisualTracks;
+	Inputs.BufferStops = BufferStopNodes;
+
+	FOzMeshBuilder Solid;
+	FOzMeshBuilder Detail;
+	OzRail::Scenery::Build(Inputs, Solid, Detail);
+
+	// Drawn in the sim frame, fixed to the world like the track.
+	const auto MakeMesh = [this](const TCHAR* Name, const FOzMeshBuilder& Builder, bool bCollision)
+	{
+		UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(this, Name);
+		Mesh->SetupAttachment(RootComponent);
+		Mesh->SetUsingAbsoluteLocation(true);
+		Mesh->SetUsingAbsoluteRotation(true);
+		Mesh->SetUsingAbsoluteScale(true);
+		Mesh->bUseAsyncCooking = true;
+		Mesh->RegisterComponent();
+		Builder.Flush(*Mesh, 0, bCollision);
+		Mesh->SetMaterial(0, SceneryMaterial);
+		Mesh->SetCollisionEnabled(bCollision ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+		return Mesh;
+	};
+	SolidScenery = MakeMesh(TEXT("SolidScenery"), Solid, true);
+	DetailScenery = MakeMesh(TEXT("DetailScenery"), Detail, false);
+
+	UE_LOG(LogOzRail, Log, TEXT("%s: scenery %s, %d + %d triangles in %.0f ms"), *GetName(),
+		Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)"), Solid.Num(), Detail.Num(),
+		(FPlatformTime::Seconds() - Start) * 1000.0);
+}
+
+float AOzRailRouteTrack::GetSpeedLimitKmh(FRailEdgeId Edge) const
+{
+	const float* Limit = SpeedLimits.Find(Edge);
+	return Limit != nullptr ? *Limit : 0.0f;
 }
 
 bool AOzRailRouteTrack::GetStartPosition(FRailPosition& OutPosition, int8& OutFacing) const

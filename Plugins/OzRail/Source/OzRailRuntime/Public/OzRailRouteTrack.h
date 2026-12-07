@@ -4,6 +4,9 @@
 #include "OzRailTrackActor.h"
 #include "OzRailRouteTrack.generated.h"
 
+class UMaterialInterface;
+class UProceduralMeshComponent;
+
 /**
  * A real route's track, from Data/Processed/<Route>: track_graph.json for the
  * track and stops.json for the platforms. The sim frame's origin is the
@@ -19,8 +22,11 @@ class OZRAILRUNTIME_API AOzRailRouteTrack : public AOzRailTrackActor
 	GENERATED_BODY()
 
 public:
+	AOzRailRouteTrack();
+
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual bool GetStartPosition(FRailPosition& OutPosition, int8& OutFacing) const override;
+	virtual float GetSpeedLimitKmh(FRailEdgeId Edge) const override;
 
 	/** Folder under Data/Processed. */
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail")
@@ -38,6 +44,17 @@ public:
 	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail")
 	bool bGroundPlane = true;
 
+	/**
+	 * Build the stations, the overhead line and, from scenery.json, the streets,
+	 * buildings and trees around the track. Off to see the track alone.
+	 */
+	UPROPERTY(EditAnywhere, Replicated, Category = "OzRail")
+	bool bScenery = true;
+
+	/** What the scenery is drawn with: lit vertex colours (Tools/scripts/make_scenery_material.py). */
+	UPROPERTY(EditAnywhere, Category = "OzRail")
+	TObjectPtr<UMaterialInterface> SceneryMaterial;
+
 protected:
 	virtual bool AddToGraph(FRailGraph& Graph) override;
 	virtual void AddScenery() override;
@@ -46,11 +63,32 @@ private:
 	struct FPlatform
 	{
 		FString Name;
+		FString Number;
 		TArray<FVector2D> Outline;
+		FRailPosition Stop;
+		bool bHasStop = false;
 
 		/** The box that best fits the outline, along its longest direction. */
 		void FitBox(FVector2D& OutCentre, FVector2D& OutAlong, double& OutLength, double& OutWidth) const;
 	};
+	void BuildScenery();
+
+	/** Things to walk into, and things not to. */
+	UPROPERTY(Transient)
+	TObjectPtr<UProceduralMeshComponent> SolidScenery;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UProceduralMeshComponent> DetailScenery;
+
 	TArray<FPlatform> PlatformOutlines;
+
+	/** Line speeds by graph edge, from OpenStreetMap's maxspeed. */
+	TMap<FRailEdgeId, float> SpeedLimits;
+
+	/** Track drawn but not in the graph (crossovers, until points are modelled). */
+	TArray<TArray<FVector>> VisualTracks;
+
+	/** Graph nodes where the line ends at a buffer stop. */
+	TArray<FRailNodeId> BufferStopNodes;
 	FBox2D TrackBounds = FBox2D(ForceInit);
 };
