@@ -8,9 +8,10 @@ Reads Data/Raw/glink/osm/burleigh_heads.json (see fetch_glink.py) and writes:
 - track_graph.json: nodes and edges with centreline points.
 - stops.json: platforms, as outlines and as positions on the track graph.
 
-Coordinates are metres from the origin (Burleigh Heads station) in MGA zone 56
-(EPSG:7856): X east, Y north, Z up, which is also the sim's frame. Heights
-are all zero until elevation is added.
+Coordinates are metres from the origin (Burleigh Heads station) on the local
+east-north tangent plane there (common/enu.py): X east, Y north, Z up, which
+is also the sim's frame, and the frame a Cesium georeference at the same
+origin uses. Heights are all zero until elevation is added.
 
 Every light rail way is in the graph, crossovers included. Ways are split
 wherever another way meets them, so points (one track dividing in two) and
@@ -34,6 +35,7 @@ from collections import defaultdict
 
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, "..", "common"))
+from enu import make_local  # noqa: E402
 from mga import to_mga56  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -53,12 +55,13 @@ def main():
     station = next(e for e in elements if e["type"] == "node" and e.get("tags", {}).get("railway") == "station"
                    and e["tags"].get("name") == ORIGIN_STATION)
     origin_e, origin_n = to_mga56(station["lat"], station["lon"])
+    enu = make_local(station["lat"], station["lon"])
 
     def local(lat, lon):
-        e, n = to_mga56(lat, lon)
-        return (round(e - origin_e, 3), round(n - origin_n, 3), 0.0)
+        east, north, _up = enu(lat, lon)
+        return (round(east, 3), round(north, 3), 0.0)
 
-    north_limit_y = to_mga56(NORTH_LIMIT, station["lon"])[1] - origin_n
+    north_limit_y = enu(NORTH_LIMIT, station["lon"])[1]
 
     # Track: every light rail way, crossovers included.
     ways, skipped = [], []
@@ -141,8 +144,8 @@ def main():
     _write("route.json", {
         "name": "G:link, Burleigh Heads",
         "origin": {"station": ORIGIN_STATION, "lat": station["lat"], "lon": station["lon"],
-                   "easting": round(origin_e, 3), "northing": round(origin_n, 3), "crs": "EPSG:7856"},
-        "frame": "metres from origin: X east, Y north, Z up",
+                   "mga56_easting": round(origin_e, 3), "mga56_northing": round(origin_n, 3)},
+        "frame": "metres from origin on the local east-north-up tangent plane (WGS84): X east, Y north, Z up",
         "sources": [{"dataset": "OpenStreetMap", "licence": "ODbL", "attribution": "(c) OpenStreetMap contributors",
                      "downloaded": raw.get("oztrains", {}).get("downloaded"), "osm_base": raw.get("osm3s", {}).get("timestamp_osm_base")}],
         "skipped_ways": skipped,

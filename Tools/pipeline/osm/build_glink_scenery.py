@@ -14,8 +14,8 @@ writes what the game draws around the track:
 - trees, furniture (benches, bins, ticket validators...) and barriers.
 - sea: the water east of the coastline, as an outline with triangles.
 
-Coordinates are metres from the origin in MGA zone 56, as everywhere else in
-the route. Outlines run anticlockwise seen from above; triangles index them.
+Coordinates are metres from the origin on the local east-north plane, as
+everywhere else in the route (common/enu.py). Outlines run anticlockwise seen from above; triangles index them.
 OpenStreetMap data is under the ODbL: "(c) OpenStreetMap contributors".
 """
 
@@ -27,7 +27,7 @@ import zlib
 
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, "..", "common"))
-from mga import to_mga56  # noqa: E402
+from enu import make_local  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 RAW = os.path.join(ROOT, "Data", "Raw", "glink", "osm", "burleigh_heads_surroundings.json")
@@ -68,11 +68,11 @@ def main():
     raw = json.load(open(RAW, encoding="utf-8"))
     route = json.load(open(os.path.join(OUT, "route.json"), encoding="utf-8"))
     stops = json.load(open(os.path.join(OUT, "stops.json"), encoding="utf-8"))
-    origin_e, origin_n = route["origin"]["easting"], route["origin"]["northing"]
+    enu = make_local(route["origin"]["lat"], route["origin"]["lon"])
 
     def local(lat, lon):
-        e, n = to_mga56(lat, lon)
-        return (round(e - origin_e, 2), round(n - origin_n, 2))
+        east, north, _up = enu(lat, lon)
+        return (round(east, 2), round(north, 2))
 
     def way_points(element):
         return [local(p["lat"], p["lon"]) for p in element.get("geometry", [])]

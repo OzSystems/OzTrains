@@ -2,7 +2,32 @@
 
 #include "CoreMinimal.h"
 
+class UMaterialInterface;
 class UProceduralMeshComponent;
+
+/**
+ * What a triangle is drawn with. Plain is lit vertex colour (M_OzVertexColour),
+ * the only one that can glow; the rest are textured (MI_<Name> under
+ * /Game/OzTrains/Environment/Surfaces, from Tools/scripts/import_textures.py),
+ * tinted by the vertex colour.
+ */
+enum class EOzSurface : uint8
+{
+	Plain,
+	Asphalt,
+	TrackSlab,
+	Concrete,
+	Grass,
+	Sand,
+	Timber,
+	Metal,
+	Facade,
+	RoughConcrete,
+	Count
+};
+
+/** The material asset name for a surface: "M_OzVertexColour" for Plain, else "MI_<Name>". */
+OZRAILRUNTIME_API const TCHAR* GetSurfaceMaterialName(EOzSurface Surface);
 
 /**
  * Collects triangles for one section of a procedural mesh, from simple
@@ -13,10 +38,24 @@ class UProceduralMeshComponent;
  *
  * Triangles are wound to face along the normal they are given, so a normal
  * pointing the wrong way shows as wrong lighting rather than a missing face.
+ *
+ * Shapes go onto the current surface (SetSurface, or an FScopedSurface), and
+ * each surface becomes its own mesh section with its own material.
  */
 class FOzMeshBuilder
 {
 public:
+	/** Draws onto Surface until it goes out of scope. */
+	struct FScopedSurface
+	{
+		FScopedSurface(FOzMeshBuilder& InBuilder, EOzSurface Surface) : Builder(InBuilder), Previous(InBuilder.Current) { Builder.Current = Surface; }
+		~FScopedSurface() { Builder.Current = Previous; }
+		FOzMeshBuilder& Builder;
+		EOzSurface Previous;
+	};
+
+	void SetSurface(EOzSurface Surface) { Current = Surface; }
+
 	/** A vertex colour from an sRGB colour; Glow 0 to 1 makes it light up in that colour. */
 	static FColor Colour(uint8 R, uint8 G, uint8 B, float Glow = 0.0f);
 	static FColor Colour(const FColor& SRGB, float Glow = 0.0f) { return Colour(SRGB.R, SRGB.G, SRGB.B, Glow); }
@@ -24,7 +63,7 @@ public:
 	/** Colour scaled towards black (Factor below 1) or white (above 1), keeping its glow. */
 	static FColor Shade(const FColor& Linear, float Factor);
 
-	int32 Num() const { return Indices.Num() / 3; }
+	int32 Num() const;
 
 	void Triangle(const FVector& A, const FVector& B, const FVector& C, const FColor& Colour);
 	void Triangle(const FVector& A, const FVector& B, const FVector& C, const FColor& Colour, const FVector& Normal);
@@ -60,8 +99,8 @@ public:
 	/** A strip with sides, standing from Bottom to Top: footpaths with their kerbs, walls, hedges. */
 	void RaisedRibbon(TConstArrayView<FVector2D> Line, double Width, double Bottom, double Top, const FColor& TopColour, const FColor& SideColour);
 
-	/** Hands the triangles to Mesh as section Section. */
-	void Flush(UProceduralMeshComponent& Mesh, int32 Section, bool bCollision) const;
+	/** Hands the triangles to Mesh, a section per surface used, each with MaterialFor(surface). */
+	void Flush(UProceduralMeshComponent& Mesh, bool bCollision, TFunctionRef<UMaterialInterface*(EOzSurface)> MaterialFor) const;
 
 	/** The part of Line between distances From and To along it. */
 	static TArray<FVector2D> SubLine(TConstArrayView<FVector2D> Line, double From, double To);
@@ -74,9 +113,17 @@ private:
 	/** The left edge and right edge of a strip along Line, mitred at the corners. */
 	static void Edges(TConstArrayView<FVector2D> Line, double Left, double Right, TArray<FVector2D>& OutLeft, TArray<FVector2D>& OutRight);
 
-	TArray<FVector> Positions;
-	TArray<FVector> Normals;
-	TArray<FColor> Colours;
-	TArray<FVector2D> UVs;
-	TArray<int32> Indices;
+	struct FSection
+	{
+		TArray<FVector> Positions;
+		TArray<FVector> Normals;
+		TArray<FColor> Colours;
+		TArray<FVector2D> UVs;
+		TArray<int32> Indices;
+	};
+
+	FSection& Section() { return Sections[static_cast<int32>(Current)]; }
+
+	FSection Sections[static_cast<int32>(EOzSurface::Count)];
+	EOzSurface Current = EOzSurface::Plain;
 };

@@ -1,9 +1,14 @@
 # Real surroundings with Cesium and Google 3D Tiles
 
 The Burleigh Heads map (`Content/OzTrains/Routes/GLink/L_BurleighHeads`) has
-the real track and platforms from OpenStreetMap on a flat green plane. This
-adds the real place around them, streamed from Google's Photorealistic 3D
-Tiles through Cesium for Unreal, lined up with the track.
+the real track, station and overhead line, plus streets, buildings and trees
+built from OpenStreetMap. This adds the real place around them, streamed
+from Google's Photorealistic 3D Tiles through Cesium for Unreal, lined up
+with the track.
+
+Once a Cesium tileset is in the map, the route track builds only the railway
+corridor (track, station, overhead line, platform furniture) and leaves the
+ground, streets, buildings and trees to the tiles. Nothing to switch.
 
 ## What it needs from you
 
@@ -17,7 +22,9 @@ Tiles through Cesium for Unreal, lined up with the track.
    - Or a Google Maps Platform API key with the Map Tiles API enabled
      (needs a Google Cloud billing account; there is a free monthly quota).
 
-   Keep the token out of the repo: it is per person.
+   Keep the token out of the repo: it is per person. Cesium saves its ion
+   connection, token included, under `Content/CesiumSettings`, which
+   `.gitignore` keeps out.
 
 ## Setting up the map
 
@@ -35,11 +42,17 @@ With the plugin installed and the editor open on `L_BurleighHeads`:
      about 40 m above the ellipsoid on the Gold Coast), then raise or lower it
      until the tiles' road surface meets the railheads.
 4. Add **Google Photorealistic 3D Tiles** from the Cesium panel's Quick Add.
-5. On the **GLinkTrack** actor, untick *Ground Plane*: the tiles are the ground
-   now. Keep the tileset's physics meshes on so players can walk on it.
+5. Keep the tileset's physics meshes on so players can walk on it. The track
+   actor drops its own ground plane by itself when it finds the tileset.
 
-The sim's frame and the georeference share the same origin and axes (X east,
-Y north), so the track lands on the real road without moving anything.
+The route's data is in the local east-north frame at the station
+(`Tools/pipeline/common/enu.py`), the same frame the georeference sets up,
+so the track lands on the real road without moving anything. (It used to be
+MGA zone 56, whose grid is turned about 0.2 degrees from true north here: 7 m
+out at the north end of the line.)
+
+Claude can do steps 1 and 3 to 5 once the plugin is installed; the token is
+yours to enter.
 
 ## Terms to respect
 

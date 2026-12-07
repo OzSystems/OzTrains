@@ -86,6 +86,9 @@ private:
 
 	TArray<FPlatform> PlatformOutlines;
 
+	/** The map streams real surroundings (a Cesium tileset), so only the corridor is built. */
+	bool bPhotoTiles = false;
+
 	/** route.json's origin, in degrees. */
 	double OriginLatitude = 0.0;
 	double OriginLongitude = 0.0;

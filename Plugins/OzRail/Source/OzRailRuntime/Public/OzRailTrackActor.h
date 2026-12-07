@@ -97,6 +97,9 @@ protected:
 	/** A flat ground plane: centre and size in the sim frame, at height Z. */
 	void SetGround(const FVector2D& Centre, const FVector2D& Size, double Z);
 
+	/** Draws the ground plane and platform decks in these materials instead of flat colours. Null keeps one as it is. */
+	void SetSurfaceMaterials(UMaterialInterface* GroundMaterial, UMaterialInterface* PlatformMaterial);
+
 	/** Edges and nodes this actor added: [FirstEdge, EndEdge), [FirstNode, EndNode). */
 	FRailEdgeId FirstEdge = INDEX_NONE;
 	FRailEdgeId EndEdge = INDEX_NONE;

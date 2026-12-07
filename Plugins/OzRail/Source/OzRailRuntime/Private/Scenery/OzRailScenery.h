@@ -30,6 +30,13 @@ namespace OzRail::Scenery
 
 		/** Graph nodes where a line ends at a buffer stop. */
 		TArray<int32> BufferStops;
+
+		/**
+		 * Real surroundings come from elsewhere (photo tiles): build only the
+		 * railway corridor (track, stations, overhead, platform furniture), not
+		 * the streets, ground, buildings and trees from scenery.json.
+		 */
+		bool bCorridorOnly = false;
 	};
 
 	void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail);

@@ -256,7 +256,9 @@ one go.
     route read from `Data/Processed` (at runtime for now; an editor importer
     comes before packaging).
 - `Tools/pipeline/osm`: fetches OpenStreetMap around Burleigh Heads and
-  builds `Data/Processed/glink` in metres from the station, in MGA zone 56.
+  builds `Data/Processed/glink` in metres from the station, on the local
+  east-north plane there (the frame a Cesium georeference at the station
+  uses, so photo tiles line up with the track).
   - `AOzRailTrainActor`: one vehicle, drawn as a box the size of a tram. On
     the host it copies sim state into a replicated struct (`Net/`); clients
     run that state forward at its speed until the next update.

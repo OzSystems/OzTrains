@@ -10,6 +10,7 @@ namespace OzRail::Scenery
 namespace
 {
 	using FMB = FOzMeshBuilder;
+	using FSurface = FOzMeshBuilder::FScopedSurface;
 
 	// Heights in the sim frame, metres. Roads sit at the track's rail top, so
 	// street track shows only its railheads; each layer of paint a few
@@ -192,6 +193,8 @@ namespace
 	/** Posts and two rails, along a line at height Base. */
 	void Railing(FMB& Solid, TConstArrayView<FVector> Line, double Height)
 	{
+		// Galvanised: plain grey reads better than the painted steel texture.
+		const FSurface Plain(Solid, EOzSurface::Plain);
 		for (int32 Index = 1; Index < Line.Num(); ++Index)
 		{
 			const FVector A = Line[Index - 1];
@@ -230,7 +233,10 @@ namespace
 		for (const double Side : { -1.0, 1.0 })
 		{
 			const TArray<FVector2D> Edge = { Deck.At(-HalfL, Side * (HalfW - 0.12)), Deck.At(HalfL, Side * (HalfW - 0.12)) };
-			Detail.Ribbon(Edge, 0.0, 0.24, PlatformZ + 0.004, Concrete);
+			{
+				const FSurface Coping(Detail, EOzSurface::Concrete);
+				Detail.Ribbon(Edge, 0.0, 0.24, PlatformZ + 0.004, Concrete);
+			}
 			const TArray<FVector2D> Strip = { Deck.At(-HalfL + 0.3, Side * (HalfW - 0.75)), Deck.At(HalfL - 0.3, Side * (HalfW - 0.75)) };
 			Detail.Ribbon(Strip, 0.0, 0.3, PlatformZ + 0.005, Tactile);
 		}
@@ -245,6 +251,7 @@ namespace
 		const double Eave = 3.1;
 		const double Rise = 0.45;
 		const double Overhang = FMath::Min(HalfW + 0.25, HalfW * 1.05);
+		const FSurface ColumnSteel(Solid, EOzSurface::Metal);
 		for (int32 Column = 0; Column <= Bays; ++Column)
 		{
 			const double S = -0.5 * CanopyLength + Column * Bay;
@@ -288,6 +295,7 @@ namespace
 			}
 		}
 		// Aluminium edge members along the eaves.
+		const FSurface EdgeMetal(Detail, EOzSurface::Metal);
 		for (const double Side : { -1.0, 1.0 })
 		{
 			for (int32 I = 0; I < AlongSteps; ++I)
@@ -315,6 +323,7 @@ namespace
 			const double S1 = S0 + Bay - 0.7;
 			Solid.Beam(Deck.At(S0, 0.0, PlatformZ + 0.05), Deck.At(S1, 0.0, PlatformZ + 0.05), 0.08, 0.1, Steel);
 			Solid.Beam(Deck.At(S0, 0.0, PlatformZ + 2.25), Deck.At(S1, 0.0, PlatformZ + 2.25), 0.08, 0.06, Steel);
+			const FSurface Battens(Solid, EOzSurface::Timber);
 			for (double S = S0; S <= S1 + 1e-3; S += 0.11)
 			{
 				Solid.Box(Deck.At(S, 0.0, PlatformZ + 1.15), Along3, FVector(0.045, 0.06, 2.2), Timber);
@@ -334,6 +343,7 @@ namespace
 			const FVector C = Deck.At(S1, HalfR, GroundZ + 0.01);
 			const FVector D = Deck.At(S1, -HalfR, GroundZ + 0.01);
 			const FVector RampUp = ((C - A) ^ (D - B)).GetSafeNormal() * (((C - A) ^ (D - B)).Z >= 0.0 ? 1.0 : -1.0);
+			const FSurface RampConcrete(Solid, EOzSurface::Concrete);
 			Solid.Quad(A, B, C, D, Concrete, RampUp);
 			for (const double Side : { -1.0, 1.0 })
 			{
@@ -361,6 +371,7 @@ namespace
 		}
 
 		// Light poles beyond the canopy, and the departures board under it.
+		const FSurface PoleSteel(Solid, EOzSurface::Metal);
 		const double LightAt = 0.5 * CanopyLength + 0.5 * (HalfL - 0.5 * CanopyLength);
 		for (const double S : { -LightAt, LightAt })
 		{
@@ -386,10 +397,14 @@ namespace
 		const FVector L(-F.Y, F.X, 0.0);
 		const auto Z = [](double H) { return FVector(0.0, 0.0, H); };
 
+		const FSurface Metal(Solid, EOzSurface::Metal);
 		if (Kind == TEXT("bench"))
 		{
-			Solid.Box(Foot + Z(0.44), F, FVector(1.8, 0.46, 0.06), Timber);
-			Solid.Box(Foot + Z(0.7) - L * 0.21, F, FVector(1.8, 0.05, 0.38), Timber);
+			{
+				const FSurface Seat(Solid, EOzSurface::Timber);
+				Solid.Box(Foot + Z(0.44), F, FVector(1.8, 0.46, 0.06), Timber);
+				Solid.Box(Foot + Z(0.7) - L * 0.21, F, FVector(1.8, 0.05, 0.38), Timber);
+			}
 			for (const double S : { -0.75, 0.75 })
 			{
 				Solid.Box(Foot + F * S + Z(0.22), F, FVector(0.06, 0.42, 0.44), Steel);
@@ -524,7 +539,10 @@ namespace
 			const int32 Lanes = static_cast<int32>(Road->GetNumberField(TEXT("lanes")));
 			const bool bOneWay = Road->GetBoolField(TEXT("oneway"));
 			const bool bMajor = IsMajorRoad(Kind);
-			Detail.Ribbon(Line, 0.0, Width, RoadZ, bMajor ? Asphalt : AsphaltMinor);
+			{
+				const FSurface Surface(Detail, EOzSurface::Asphalt);
+				Detail.Ribbon(Line, 0.0, Width, RoadZ, bMajor ? Asphalt : AsphaltMinor);
+			}
 
 			if (!bMajor && Kind != TEXT("residential"))
 			{
@@ -563,10 +581,12 @@ namespace
 			}
 			else if (Kind == TEXT("sidewalk"))
 			{
+				const FSurface Surface(Solid, EOzSurface::Concrete);
 				Solid.RaisedRibbon(Line, Width, GroundZ, KerbZ, Concrete, KerbColour);
 			}
 			else
 			{
+				const FSurface Surface(Detail, Kind == TEXT("steps") ? EOzSurface::Concrete : EOzSurface::RoughConcrete);
 				Detail.Ribbon(Line, 0.0, Width, PathZ, Kind == TEXT("steps") ? Concrete : PathColour);
 			}
 		}
@@ -591,9 +611,16 @@ namespace
 		};
 		for (const TSharedPtr<FJsonObject>& Area : ReadObjects(Root, TEXT("areas")))
 		{
-			const TPair<FColor, double>* Cover = Covers.Find(Area->GetStringField(TEXT("kind")));
+			const FString Kind = Area->GetStringField(TEXT("kind"));
+			const TPair<FColor, double>* Cover = Covers.Find(Kind);
 			if (Cover != nullptr)
 			{
+				const EOzSurface Surface = (Kind == TEXT("grass") || Kind == TEXT("park") || Kind == TEXT("pitch") || Kind == TEXT("wood") || Kind == TEXT("scrub"))
+					? EOzSurface::Grass
+					: Kind == TEXT("sand") ? EOzSurface::Sand
+					: (Kind == TEXT("parking") || Kind == TEXT("plaza") || Kind == TEXT("rock") || Kind == TEXT("playground")) ? EOzSurface::RoughConcrete
+					: EOzSurface::Plain;
+				const FSurface Scope(Detail, Surface);
 				Detail.Flat(ReadLine(Area, TEXT("outline")), ReadInts(Area, TEXT("triangles")), Cover->Value, Cover->Key);
 			}
 		}
@@ -628,6 +655,7 @@ namespace
 			const double Bottom = GroundZ + MinHeight;
 			const double Top = GroundZ + Height;
 			const bool bWindows = Levels >= 2 && !PlainKinds.Contains(Kind) && MinHeight <= 0.0;
+			const FSurface Walls(Solid, EOzSurface::Facade);
 			if (!bWindows)
 			{
 				Solid.Prism(Outline, Triangles, MinHeight > 0.0 ? FMath::Max(Bottom, Top - 0.35) : Bottom, Top, Facade, Roof);
@@ -648,8 +676,10 @@ namespace
 					continue;
 				}
 				const FVector Out = FVector(Along.Y, -Along.X, 0.0).GetSafeNormal();
+				// Glass bands are plain colour; the rest is rendered wall.
 				const auto Band = [&](double Z0, double Z1, const FColor& Colour)
 				{
+					const FSurface Surface(Solid, Colour == Window ? EOzSurface::Plain : EOzSurface::Facade);
 					Solid.Quad(FVector(A, Z0), FVector(B, Z0), FVector(B, Z1), FVector(A, Z1), Colour, Out);
 				};
 				const bool bShortWall = Along.Size() < 2.0;
@@ -668,6 +698,7 @@ namespace
 				}
 				Band(Bottom + Levels * Floor, Top, Facade);
 			}
+			const FSurface RoofSurface(Solid, EOzSurface::RoughConcrete);
 			Solid.Flat(Outline, Triangles, Top, Roof);
 		}
 	}
@@ -682,6 +713,7 @@ namespace
 			}
 			const TArray<FVector2D> Outline = ReadLine(Shelter, TEXT("outline"));
 			const TArray<int32> Triangles = ReadInts(Shelter, TEXT("triangles"));
+			const FSurface Metal(Solid, EOzSurface::Metal);
 			Solid.Prism(Outline, Triangles, GroundZ + 2.55, GroundZ + 2.7, LightSteel, FMB::Colour(205, 205, 210));
 			const int32 Step = FMath::Max(1, Outline.Num() / 4);
 			for (int32 Index = 0; Index < Outline.Num(); Index += Step)
@@ -699,6 +731,7 @@ namespace
 			const FString Kind = Barrier->GetStringField(TEXT("kind"));
 			if (Kind == TEXT("wall"))
 			{
+				const FSurface Surface(Solid, EOzSurface::Concrete);
 				Solid.RaisedRibbon(Line, 0.25, GroundZ, GroundZ + 1.2, Concrete, Concrete);
 			}
 			else if (Kind == TEXT("hedge"))
@@ -756,6 +789,8 @@ namespace
 		};
 		const auto Pole = [&](const FVector2D& Foot, TConstArrayView<FVector2D> Over)
 		{
+			const FSurface PoleMetal(Solid, EOzSurface::Metal);
+			const FSurface ArmMetal(Detail, EOzSurface::Metal);
 			Solid.Cylinder(FVector(Foot, GroundZ), Wire + 1.4 - GroundZ, 0.15, 0.11, 10, Steel);
 			for (const FVector2D& Track : Over)
 			{
@@ -869,7 +904,10 @@ namespace
 			{
 				Flat.Add(FVector2D(Point));
 			}
-			Detail.Ribbon(Flat, 0.0, 2.9, RailTopZ - 0.002, Slab);
+			{
+				const FSurface Surface(Detail, EOzSurface::TrackSlab);
+				Detail.Ribbon(Flat, 0.0, 2.9, RailTopZ - 0.002, Slab);
+			}
 			for (const double Side : { -1.0, 1.0 })
 			{
 				Detail.Ribbon(Flat, Side * (HalfGauge - 0.06), 0.045, RailTopZ - 0.0012, Groove);
@@ -922,6 +960,7 @@ namespace
 				const FVector Forward(Out, 0.0);
 
 				Solid.Box(FVector(Face, RailTopZ + 0.75), Forward, FVector(0.3, 2.3, 0.45), Tactile);
+				const FSurface Frame(Solid, EOzSurface::Metal);
 				for (const double Side : { -0.72, 0.72 })
 				{
 					const FVector2D Rail = Face + Across * Side;
@@ -985,13 +1024,16 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 	{
 		return;
 	}
-	BuildAreas(Root, Detail);
-	BuildRoads(Root, Solid, Detail);
-	BuildBuildings(Root, Solid);
-	BuildShelters(Root, Solid);
-	BuildBarriers(Root, Solid);
+	if (!Inputs.bCorridorOnly)
+	{
+		BuildAreas(Root, Detail);
+		BuildRoads(Root, Solid, Detail);
+		BuildBuildings(Root, Solid);
+		BuildShelters(Root, Solid);
+		BuildBarriers(Root, Solid);
+	}
 
-	for (const TSharedPtr<FJsonValue>& Value : Root->GetArrayField(TEXT("trees")))
+	for (const TSharedPtr<FJsonValue>& Value : Inputs.bCorridorOnly ? TArray<TSharedPtr<FJsonValue>>() : Root->GetArrayField(TEXT("trees")))
 	{
 		const TArray<TSharedPtr<FJsonValue>>& Tree = Value->AsArray();
 		if (Tree.Num() >= 3)
@@ -1009,6 +1051,10 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 		}
 		const FVector2D Point((*XY)[0]->AsNumber(), (*XY)[1]->AsNumber());
 		const FString On = Item->GetStringField(TEXT("on"));
+		if (Inputs.bCorridorOnly && On != TEXT("platform"))
+		{
+			continue;
+		}
 		const double Z = On == TEXT("platform") ? PlatformZ : (On == TEXT("sidewalk") ? KerbZ : GroundZ);
 
 		// On a platform things line up with it; elsewhere, any way round.

@@ -1,6 +1,7 @@
 #include "OzRailRouteTrack.h"
 
 #include "Dom/JsonObject.h"
+#include "EngineUtils.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
@@ -205,8 +206,19 @@ void AOzRailRouteTrack::AddScenery()
 		}
 	}
 
+	// Real surroundings streamed in (Cesium photo tiles, by class name so this needs no plugin)
+	// replace the ground and everything else scenery.json would build.
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (It->GetClass()->GetName().Contains(TEXT("Cesium3DTileset")))
+		{
+			bPhotoTiles = true;
+			break;
+		}
+	}
+
 	// Road level, just under rail top, so street track shows only its railheads.
-	if (bGroundPlane && TrackBounds.bIsValid)
+	if (bGroundPlane && !bPhotoTiles && TrackBounds.bIsValid)
 	{
 		const FVector2D Margin(300.0, 300.0);
 		SetGround(TrackBounds.GetCenter(), TrackBounds.GetSize() + 2.0 * Margin, RailTopMetres - 0.01);
@@ -230,6 +242,7 @@ void AOzRailRouteTrack::BuildScenery()
 	Inputs.EndEdge = EndEdge;
 	Inputs.VisualTracks = VisualTracks;
 	Inputs.BufferStops = BufferStopNodes;
+	Inputs.bCorridorOnly = bPhotoTiles;
 
 	FOzMeshBuilder Solid;
 	FOzMeshBuilder Detail;
@@ -241,8 +254,28 @@ void AOzRailRouteTrack::BuildScenery()
 		UE_LOG(LogOzRail, Warning, TEXT("%s: no scenery material at %s; run Tools/scripts/make_scenery_material.py"), *GetName(), *SceneryMaterial.ToString());
 	}
 
+	// Textured surfaces, from Tools/scripts/import_textures.py. Missing ones fall back to plain colour.
+	const auto LoadSurface = [](const TCHAR* Name) -> UMaterialInterface*
+	{
+		return LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/OzTrains/Environment/Surfaces/%s.%s"), Name, Name));
+	};
+	TArray<UMaterialInterface*> Surfaces;
+	int32 Missing = 0;
+	for (int32 Index = 0; Index < static_cast<int32>(EOzSurface::Count); ++Index)
+	{
+		const EOzSurface Surface = static_cast<EOzSurface>(Index);
+		UMaterialInterface* Found = Surface == EOzSurface::Plain ? Material : LoadSurface(GetSurfaceMaterialName(Surface));
+		Missing += Found == nullptr ? 1 : 0;
+		Surfaces.Add(Found != nullptr ? Found : Material);
+	}
+	if (Missing > 0)
+	{
+		UE_LOG(LogOzRail, Warning, TEXT("%s: %d surface materials missing; run Tools/scripts/fetch_textures.py and import_textures.py"), *GetName(), Missing);
+	}
+	SetSurfaceMaterials(LoadSurface(TEXT("MI_GrassPlain")), LoadSurface(TEXT("MI_ConcretePlain")));
+
 	// Drawn in the sim frame, fixed to the world like the track.
-	const auto MakeMesh = [this, Material](const TCHAR* Name, const FOzMeshBuilder& Builder, bool bCollision)
+	const auto MakeMesh = [this, &Surfaces](const TCHAR* Name, const FOzMeshBuilder& Builder, bool bCollision)
 	{
 		UProceduralMeshComponent* Mesh = NewObject<UProceduralMeshComponent>(this, Name);
 		Mesh->SetupAttachment(RootComponent);
@@ -251,8 +284,7 @@ void AOzRailRouteTrack::BuildScenery()
 		Mesh->SetUsingAbsoluteScale(true);
 		Mesh->bUseAsyncCooking = true;
 		Mesh->RegisterComponent();
-		Builder.Flush(*Mesh, 0, bCollision);
-		Mesh->SetMaterial(0, Material);
+		Builder.Flush(*Mesh, bCollision, [&Surfaces](EOzSurface Surface) { return Surfaces[static_cast<int32>(Surface)]; });
 		Mesh->SetCollisionEnabled(bCollision ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 		return Mesh;
 	};
@@ -260,7 +292,8 @@ void AOzRailRouteTrack::BuildScenery()
 	DetailScenery = MakeMesh(TEXT("DetailScenery"), Detail, false);
 
 	UE_LOG(LogOzRail, Log, TEXT("%s: scenery %s, %d + %d triangles in %.0f ms"), *GetName(),
-		Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)"), Solid.Num(), Detail.Num(),
+		bPhotoTiles ? TEXT("for the corridor only (photo tiles in the map)") : (Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)")),
+		Solid.Num(), Detail.Num(),
 		(FPlatformTime::Seconds() - Start) * 1000.0);
 }
 

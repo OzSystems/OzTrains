@@ -3,6 +3,33 @@
 #include "OzRailCoordinates.h"
 #include "ProceduralMeshComponent.h"
 
+const TCHAR* GetSurfaceMaterialName(EOzSurface Surface)
+{
+	switch (Surface)
+	{
+	case EOzSurface::Asphalt: return TEXT("MI_Asphalt");
+	case EOzSurface::TrackSlab: return TEXT("MI_TrackSlab");
+	case EOzSurface::Concrete: return TEXT("MI_Concrete");
+	case EOzSurface::Grass: return TEXT("MI_Grass");
+	case EOzSurface::Sand: return TEXT("MI_Sand");
+	case EOzSurface::Timber: return TEXT("MI_Timber");
+	case EOzSurface::Metal: return TEXT("MI_Metal");
+	case EOzSurface::Facade: return TEXT("MI_Facade");
+	case EOzSurface::RoughConcrete: return TEXT("MI_RoughConcrete");
+	default: return TEXT("M_OzVertexColour");
+	}
+}
+
+int32 FOzMeshBuilder::Num() const
+{
+	int32 Triangles = 0;
+	for (const FSection& Each : Sections)
+	{
+		Triangles += Each.Indices.Num() / 3;
+	}
+	return Triangles;
+}
+
 FColor FOzMeshBuilder::Colour(uint8 R, uint8 G, uint8 B, float Glow)
 {
 	// The vertex factory reads colours as they are, so store linear values.
@@ -24,24 +51,26 @@ FColor FOzMeshBuilder::Shade(const FColor& Linear, float Factor)
 
 int32 FOzMeshBuilder::Vertex(const FVector& Sim, const FVector& SimNormal, const FColor& Colour)
 {
-	Positions.Add(OzRail::SimToUnreal(Sim));
-	Normals.Add(OzRail::SimDirectionToUnreal(SimNormal).GetSafeNormal());
-	Colours.Add(Colour);
-	UVs.Add(FVector2D(Sim.X, Sim.Y + Sim.Z));
-	return Positions.Num() - 1;
+	FSection& Into = Section();
+	Into.Positions.Add(OzRail::SimToUnreal(Sim));
+	Into.Normals.Add(OzRail::SimDirectionToUnreal(SimNormal).GetSafeNormal());
+	Into.Colours.Add(Colour);
+	Into.UVs.Add(FVector2D(Sim.X, Sim.Y + Sim.Z));
+	return Into.Positions.Num() - 1;
 }
 
 void FOzMeshBuilder::Indexed(int32 A, int32 B, int32 C)
 {
 	// Unreal's front face for (A, B, C) points along (B - C) x (A - C); turn the triangle to face its normals.
-	const FVector Front = (Positions[B] - Positions[C]) ^ (Positions[A] - Positions[C]);
-	if ((Front | (Normals[A] + Normals[B] + Normals[C])) < 0.0)
+	FSection& Into = Section();
+	const FVector Front = (Into.Positions[B] - Into.Positions[C]) ^ (Into.Positions[A] - Into.Positions[C]);
+	if ((Front | (Into.Normals[A] + Into.Normals[B] + Into.Normals[C])) < 0.0)
 	{
 		Swap(B, C);
 	}
-	Indices.Add(A);
-	Indices.Add(B);
-	Indices.Add(C);
+	Into.Indices.Add(A);
+	Into.Indices.Add(B);
+	Into.Indices.Add(C);
 }
 
 void FOzMeshBuilder::Triangle(const FVector& A, const FVector& B, const FVector& C, const FColor& Colour)
@@ -178,7 +207,7 @@ void FOzMeshBuilder::Ellipsoid(const FVector& Centre, const FVector& Radii, int3
 
 void FOzMeshBuilder::Flat(TConstArrayView<FVector2D> Outline, TConstArrayView<int32> Triangles, double Z, const FColor& Colour)
 {
-	const int32 First = Positions.Num();
+	const int32 First = Section().Positions.Num();
 	for (const FVector2D& Point : Outline)
 	{
 		Vertex(FVector(Point, Z), FVector::UpVector, Colour);
@@ -329,7 +358,18 @@ TArray<FVector2D> FOzMeshBuilder::SubLine(TConstArrayView<FVector2D> Line, doubl
 	return Out;
 }
 
-void FOzMeshBuilder::Flush(UProceduralMeshComponent& Mesh, int32 Section, bool bCollision) const
+void FOzMeshBuilder::Flush(UProceduralMeshComponent& Mesh, bool bCollision, TFunctionRef<UMaterialInterface*(EOzSurface)> MaterialFor) const
 {
-	Mesh.CreateMeshSection(Section, Positions, Indices, Normals, UVs, Colours, TArray<FProcMeshTangent>(), bCollision);
+	int32 Next = 0;
+	for (int32 Index = 0; Index < static_cast<int32>(EOzSurface::Count); ++Index)
+	{
+		const FSection& Each = Sections[Index];
+		if (Each.Indices.IsEmpty())
+		{
+			continue;
+		}
+		Mesh.CreateMeshSection(Next, Each.Positions, Each.Indices, Each.Normals, Each.UVs, Each.Colours, TArray<FProcMeshTangent>(), bCollision);
+		Mesh.SetMaterial(Next, MaterialFor(static_cast<EOzSurface>(Index)));
+		++Next;
+	}
 }

@@ -248,6 +248,18 @@ void AOzRailTrackActor::AddPlatform(const FOzRailPlatform& Platform)
 }
 
 
+void AOzRailTrackActor::SetSurfaceMaterials(UMaterialInterface* GroundMaterial, UMaterialInterface* PlatformMaterial)
+{
+	if (GroundMaterial != nullptr)
+	{
+		Ground->SetMaterial(0, GroundMaterial);
+	}
+	if (PlatformMaterial != nullptr)
+	{
+		PlatformBoxes->SetMaterial(0, PlatformMaterial);
+	}
+}
+
 void AOzRailTrackActor::SetGround(const FVector2D& Centre, const FVector2D& Size, double Z)
 {
 	// The engine's plane is 1 m square.
