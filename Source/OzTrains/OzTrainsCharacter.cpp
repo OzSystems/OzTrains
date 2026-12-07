@@ -10,7 +10,9 @@
 #include "Net/UnrealNetwork.h"
 #include "OzRailCoordinates.h"
 #include "OzRailLog.h"
+#include "OzRailTrackActor.h"
 #include "OzRailTrainActor.h"
+#include "OzRailWorldSubsystem.h"
 #include "Vehicle/RailVehicle.h"
 
 namespace
@@ -88,6 +90,27 @@ void AOzTrainsCharacter::ServerToggleCabDoor_Implementation(int32 Door)
 	}
 }
 
+void AOzTrainsCharacter::ServerTogglePoints_Implementation()
+{
+	// Only the driver sets the road, and only for points ahead of the train.
+	UOzRailWorldSubsystem* Rail = GetWorld() ? GetWorld()->GetSubsystem<UOzRailWorldSubsystem>() : nullptr;
+	if (!IsDriving() || !Train.IsValid() || Rail == nullptr)
+	{
+		return;
+	}
+	FRailNodeId Node = INDEX_NONE;
+	double Distance = 0.0;
+	if (!Train->FindPointsAhead(AOzRailTrainActor::PointsControlRange, Node, Distance))
+	{
+		UE_LOG(LogOzRail, Log, TEXT("%s: no points ahead to set"), *GetName());
+		return;
+	}
+	if (AOzRailTrackActor* Track = AOzRailTrackActor::FindOwnerOfNode(GetWorld(), Node))
+	{
+		Track->RequestPoints(Node, !Rail->GetSim().GetGraph().IsPointsReversed(Node));
+	}
+}
+
 void AOzTrainsCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -101,6 +124,24 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 	APlayerController* PlayerController = Cast<APlayerController>(GetController());
 	if (PlayerController == nullptr || !IsLocallyControlled())
 	{
+		return;
+	}
+
+	// For scripted test runs: -IgnoreKeys keeps the keyboard and mouse out of it, so
+	// typing elsewhere while the game window has focus changes nothing.
+	static const bool bIgnoreKeys = FParse::Param(FCommandLine::Get(), TEXT("IgnoreKeys"));
+	if (bIgnoreKeys)
+	{
+		if (IsDriving())
+		{
+			ApplyStartLever();
+			if (bThrowPointsSoon && Train.IsValid() && Train->GetVehicleState().Reverser == Reverser)
+			{
+				bThrowPointsSoon = false;
+				ServerTogglePoints();
+			}
+			SendControlsIfChanged();
+		}
 		return;
 	}
 
@@ -126,6 +167,16 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 		{
 			ApplyStartLever();
 			ReadDrivingInput(PlayerController, DeltaSeconds);
+			// Once the reverser has reached the sim, so the points looked for are the ones the right way.
+			if (bThrowPointsSoon && Train.IsValid() && Train->GetVehicleState().Reverser == Reverser)
+			{
+				bThrowPointsSoon = false;
+				ServerTogglePoints();
+			}
+			if (PlayerController->WasInputKeyJustPressed(EKeys::T))
+			{
+				ServerTogglePoints();
+			}
 			SendControlsIfChanged();
 		}
 	}
@@ -204,7 +255,8 @@ void AOzTrainsCharacter::BoardOnce()
 
 void AOzTrainsCharacter::ApplyStartLever()
 {
-	// For testing, with -StartInCab: -StartLever=0.5 sets the reverser forward and the lever there.
+	// For testing, with -StartInCab: -StartLever=0.5 sets the reverser forward (or as
+	// -StartReverser=-1 says) and the lever there; -StartPoints throws the points ahead.
 	if (bStartLeverApplied)
 	{
 		return;
@@ -214,7 +266,13 @@ void AOzTrainsCharacter::ApplyStartLever()
 	if (FParse::Value(FCommandLine::Get(), TEXT("StartLever="), Lever))
 	{
 		MasterController = FMath::Clamp(Lever, -1.0f, 1.0f);
-		Reverser = 1;
+		int32 Direction = 1;
+		FParse::Value(FCommandLine::Get(), TEXT("StartReverser="), Direction);
+		Reverser = static_cast<int8>(FMath::Clamp(Direction, -1, 1));
+	}
+	if (FParse::Param(FCommandLine::Get(), TEXT("StartPoints")))
+	{
+		bThrowPointsSoon = true;
 	}
 }
 

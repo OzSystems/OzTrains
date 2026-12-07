@@ -12,15 +12,18 @@ Coordinates are metres from the origin (Burleigh Heads station) in MGA zone 56
 (EPSG:7856): X east, Y north, Z up, which is also the sim's frame. Heights
 are all zero until elevation is added.
 
-Points are not modelled in the sim yet, so crossovers are left out of the
-graph and each track is a plain line. Their ways are listed in route.json as
-skipped, and their shapes are kept in track_graph.json under "visual_only" so
-the game can still draw them.
+Every light rail way is in the graph, crossovers included. Ways are split
+wherever another way meets them, so points (one track dividing in two) and
+diamonds (two tracks crossing) are nodes; the sim works out which is which
+from the track's shape.
 
 OpenStreetMap draws a curve as straight lines between nodes, some of them
 tens of metres apart. Each corner is rounded off here with a circular curve,
 as track is laid: straights stay straight, and a run of closely spaced nodes
 becomes one smooth curve. Curves are drawn with points at most 2 m apart.
+Smoothing runs straight through points along the main line, and a diverging
+track leaves along it before curving away, as a turnout does. Diamonds are
+left exactly where OSM puts them, since two tracks share them.
 """
 
 import json
@@ -57,44 +60,50 @@ def main():
 
     north_limit_y = to_mga56(NORTH_LIMIT, station["lon"])[1] - origin_n
 
-    # Track: light rail ways, without crossovers.
-    tracks, skipped, visual = [], [], []
+    # Track: every light rail way, crossovers included.
+    ways, skipped = [], []
     for e in elements:
         tags = e.get("tags", {})
         if e["type"] != "way" or tags.get("railway") not in ("light_rail", "tram"):
             continue
-        points = [local(g["lat"], g["lon"]) for g in e["geometry"]]
-        points = _clip_north(points, north_limit_y)
-        if tags.get("service") in ("crossover", "siding", "yard", "spur"):
-            skipped.append({"osm_way": e["id"], "service": tags["service"]})
-            if len(points) >= 2:
-                visual.append({"osm_way": e["id"], "service": tags["service"],
-                               "points": [[x, y, 0.0] for x, y in fillet(points)[0]]})
-            continue
+        points = _clip_north([local(g["lat"], g["lon"]) for g in e["geometry"]], north_limit_y)
         if len(points) >= 2:
-            tracks.append({"osm_way": e["id"], "points": points, "maxspeed": _maxspeed(tags.get("maxspeed"))})
+            ways.append({"osm_way": e["id"], "points": points, "maxspeed": _maxspeed(tags.get("maxspeed")), "service": tags.get("service")})
 
-    # Join ways end to end into a graph: shared end points are nodes.
+    # Nodes: way ends, and any point two ways share (where a crossover meets a track, or two cross).
+    def key(p):
+        return (round(p[0], 2), round(p[1], 2))
+
+    uses = defaultdict(int)
+    for way in ways:
+        for p in {key(p) for p in way["points"]}:
+            uses[p] += 1
+    junctions = {key(w["points"][0]) for w in ways} | {key(w["points"][-1]) for w in ways} | {k for k, n in uses.items() if n >= 2}
+
     nodes, node_at = [], {}
 
     def node_for(p):
-        key = (round(p[0], 2), round(p[1], 2))
-        if key not in node_at:
-            node_at[key] = len(nodes)
+        k = key(p)
+        if k not in node_at:
+            node_at[k] = len(nodes)
             nodes.append({"id": len(nodes), "position": list(p)})
-        return node_at[key]
+        return node_at[k]
 
+    # Edges: each way cut at its junctions.
     edges = []
-    for track in sorted(tracks, key=lambda t: t["osm_way"]):
-        points = track["points"]
-        edges.append({
-            "id": len(edges),
-            "start": node_for(points[0]),
-            "end": node_for(points[-1]),
-            "points": [list(p) for p in points[1:-1]],
-            "osm_way": track["osm_way"],
-            **({"maxspeed_kmh": track["maxspeed"]} if track["maxspeed"] else {}),
-        })
+    for way in sorted(ways, key=lambda w: w["osm_way"]):
+        points = way["points"]
+        cuts = [0] + [i for i in range(1, len(points) - 1) if key(points[i]) in junctions] + [len(points) - 1]
+        for a, b in zip(cuts, cuts[1:]):
+            edges.append({
+                "id": len(edges),
+                "start": node_for(points[a]),
+                "end": node_for(points[b]),
+                "points": [list(p) for p in points[a + 1:b]],
+                "osm_way": way["osm_way"],
+                **({"service": way["service"]} if way["service"] else {}),
+                **({"maxspeed_kmh": way["maxspeed"]} if way["maxspeed"] else {}),
+            })
 
     smooth_graph(nodes, edges)
 
@@ -138,20 +147,24 @@ def main():
                      "downloaded": raw.get("oztrains", {}).get("downloaded"), "osm_base": raw.get("osm3s", {}).get("timestamp_osm_base")}],
         "skipped_ways": skipped,
     })
-    _write("track_graph.json", {"nodes": nodes, "edges": edges, "buffer_stops": buffer_stops, "visual_only": visual})
+    _write("track_graph.json", {"nodes": nodes, "edges": edges, "buffer_stops": buffer_stops})
     _write("stops.json", {"stops": sorted(stops, key=lambda s: (s["name"], s["platform"] or ""))})
 
     length = sum(_length([nodes[e["start"]]["position"]] + e["points"] + [nodes[e["end"]]["position"]]) for e in edges)
-    print(f"{len(nodes)} nodes, {len(edges)} edges, {length:.0f} m of track, {len(stops)} platforms, "
-          f"{len(skipped)} ways skipped -> {os.path.relpath(OUT, ROOT)}")
+    kinds = defaultdict(int)
+    for node in nodes:
+        kinds[_junction(node["id"], nodes, edges)[0]] += 1
+    print(f"{len(nodes)} nodes ({kinds['points']} points, {kinds['diamond']} diamonds, {len(buffer_stops)} buffer stops), "
+          f"{len(edges)} edges, {length:.0f} m of track, {len(stops)} platforms -> {os.path.relpath(OUT, ROOT)}")
 
 
-def fillet(points, spacing=2.0, max_radius=3000.0, min_turn_degrees=0.2, keep=()):
+def fillet(points, spacing=2.0, max_radius=3000.0, min_turn_degrees=0.2, keep=(), pinned=()):
     """Rounds each corner of a polyline with a circular curve tangent to both of its sides.
 
     Each curve may use up to half of each neighbouring straight, so curves
     never overlap. Returns the new points, and for each index in keep, where
-    that corner landed in them (the middle of its curve).
+    that corner landed in them (the middle of its curve). Corners in pinned
+    stay exactly where they are.
     """
     pts = [tuple(p[:2]) for p in points]
     out = [pts[0]]
@@ -164,7 +177,7 @@ def fillet(points, spacing=2.0, max_radius=3000.0, min_turn_degrees=0.2, keep=()
         u = ((b[0] - a[0]) / ab, (b[1] - a[1]) / ab)
         v = ((c[0] - b[0]) / bc, (c[1] - b[1]) / bc)
         turn = math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])
-        if abs(turn) < math.radians(min_turn_degrees):
+        if abs(turn) < math.radians(min_turn_degrees) or i in pinned:
             out.append(b)
             landed[i] = len(out) - 1
             continue
@@ -190,63 +203,158 @@ def fillet(points, spacing=2.0, max_radius=3000.0, min_turn_degrees=0.2, keep=()
     return out, {i: landed[i] for i in keep if i in landed}
 
 
-def smooth_graph(nodes, edges):
-    """Fillets the track, edge to edge through nodes where it simply continues.
+def _departure(edge, node, nodes, reach=10.0):
+    """Unit direction in which edge leaves node, towards the point reach metres along it (as the sim works it out)."""
+    pts = [nodes[edge["start"]]["position"][:2]] + [p[:2] for p in edge["points"]] + [nodes[edge["end"]]["position"][:2]]
+    if edge["start"] != node:
+        pts = list(reversed(pts))
+    along, target = 0.0, pts[-1]
+    for a, b in zip(pts, pts[1:]):
+        seg = math.dist(a, b)
+        if along + seg >= reach and seg > 0:
+            t = (reach - along) / seg
+            target = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            break
+        along += seg
+    d = (target[0] - pts[0][0], target[1] - pts[0][1])
+    n = math.hypot(*d) or 1.0
+    return (d[0] / n, d[1] / n)
 
-    Ways joined end to end are smoothed as one line, so a corner at a join is
-    rounded too; the node then moves onto the curve."""
-    position = {n["id"]: tuple(n["position"][:2]) for n in nodes}
-    touching = defaultdict(list)
-    for k, edge in enumerate(edges):
-        touching[edge["start"]].append(k)
-        touching[edge["end"]].append(k)
+
+def _junction(node, nodes, edges):
+    """What a node is, as the sim sees it, and which edges run straight through it.
+
+    Returns (kind, through pairs, diverging edges): kind is "joint", "end",
+    "points" or "diamond". At points the common leg pairs with the straighter
+    leg; the other leg diverges. At a diamond each edge pairs with the one
+    running opposite it.
+    """
+    here = [e for e in edges if node in (e["start"], e["end"])]
+    if len(here) <= 1:
+        return "end", [], []
+    if len(here) == 2:
+        return "joint", [(here[0]["id"], here[1]["id"])], []
+    out = {e["id"]: _departure(e, node, nodes) for e in here}
+    dot = lambda a, b: a[0] * b[0] + a[1] * b[1]
+    if len(here) == 3:
+        ids = [e["id"] for e in here]
+        scores = {i: sum(dot(out[i], out[j]) for j in ids if j != i) for i in ids}
+        common = min(ids, key=lambda i: scores[i])
+        if scores[common] < 0:
+            through = (-out[common][0], -out[common][1])
+            legs = sorted((i for i in ids if i != common), key=lambda i: -dot(out[i], through))
+            return "points", [(common, legs[0])], [legs[1]]
+    if len(here) == 4:
+        pairs, left = [], [e["id"] for e in here]
+        while left:
+            a = left.pop(0)
+            b = min(left, key=lambda j: dot(out[a], out[j]))
+            left.remove(b)
+            pairs.append((a, b))
+        return "diamond", pairs, []
+    return "other", [], []
+
+
+def smooth_graph(nodes, edges):
+    """Fillets the track as continuous lines through the graph.
+
+    A line runs on through plain joints, straight through points along the
+    main track, and straight across diamonds. A diverging track is smoothed
+    after the main track it leaves, starting along it, so the turnout curves
+    away rather than kinking off. Diamonds stay put: two lines share them.
+    """
+    junction = {n["id"]: _junction(n["id"], nodes, edges) for n in nodes}
+    partner = {}
+    for node, (kind, pairs, _diverging) in junction.items():
+        for a, b in pairs:
+            partner[(node, a)] = b
+            partner[(node, b)] = a
+    diverges_at = {(node, e) for node, (_k, _p, diverging) in junction.items() for e in diverging}
 
     def ends(k, forward):
         edge = edges[k]
         return (edge["start"], edge["end"]) if forward else (edge["end"], edge["start"])
 
-    done = set()
+    # Lines: edges chained through their partners.
+    lines, done = [], set()
     for first in range(len(edges)):
         if first in done:
             continue
         chain = [(first, True)]
         done.add(first)
-        # Grow both ways through nodes with exactly two edges.
         for at_end in (True, False):
             while True:
                 k, forward = chain[-1] if at_end else chain[0]
                 node = ends(k, forward)[1] if at_end else ends(k, forward)[0]
-                others = [o for o in touching[node] if o != k]
-                if len(touching[node]) != 2 or not others or others[0] in done:
+                nxt = partner.get((node, k))
+                if nxt is None or nxt in done:
                     break
-                nxt = others[0]
                 done.add(nxt)
                 if at_end:
                     chain.append((nxt, edges[nxt]["start"] == node))
                 else:
                     chain.insert(0, (nxt, edges[nxt]["end"] == node))
+        first_node = ends(*chain[0])[0]
+        last_node = ends(*chain[-1])[1]
+        constrained = ((first_node, chain[0][0]) in diverges_at) or ((last_node, chain[-1][0]) in diverges_at)
+        lines.append((constrained, chain))
 
+    def polyline(k, forward):
+        start, end = ends(k, forward)
+        inner = [tuple(p[:2]) for p in edges[k]["points"]]
+        return [tuple(nodes[start]["position"][:2])] + (inner if forward else list(reversed(inner))) + [tuple(nodes[end]["position"][:2])]
+
+    def along_main(node, leg):
+        """Which way the main track runs at node, out towards the side the diverging leg leaves on."""
+        kind, pairs, _ = junction[node]
+        common, normal = pairs[0]
+        e = edges[normal]
+        pts = polyline(normal, e["start"] == node)
+        a, b = pts[0], pts[1] if math.dist(pts[0], pts[1]) > 0.5 or len(pts) < 3 else pts[2]
+        d = (b[0] - a[0], b[1] - a[1])
+        n = math.hypot(*d) or 1.0
+        return (d[0] / n, d[1] / n)
+
+    # Main lines first, then the tracks that diverge from them.
+    for constrained, chain in sorted(lines, key=lambda item: item[0]):
+        # The line, and the index in it of each node: chain[j] runs from joins[j] to joins[j + 1].
         line, joins = [], []
         for k, forward in chain:
-            start, end = ends(k, forward)
-            pts = [position[start]] + [tuple(p[:2]) for p in edges[k]["points"]] + [position[end]]
-            if not forward:
-                pts = [position[start]] + [tuple(p[:2]) for p in reversed(edges[k]["points"])] + [position[end]]
+            pts = polyline(k, forward)
             if line:
-                pts = pts[1:]
-            joins.append(len(line) if line else 0)
-            line += pts
+                joins.append(len(line) - 1)
+                line += pts[1:]
+            else:
+                joins.append(0)
+                line += pts
         joins.append(len(line) - 1)
 
-        smooth, landed = fillet(line, keep=joins)
+        # A diverging end starts along the main track for a few metres.
+        first_node, last_node = ends(*chain[0])[0], ends(*chain[-1])[1]
+        if (first_node, chain[0][0]) in diverges_at:
+            d = along_main(first_node, chain[0][0])
+            reach = min(6.0, 0.45 * math.dist(line[0], line[1]))
+            line.insert(1, (line[0][0] + d[0] * reach, line[0][1] + d[1] * reach))
+            joins = [0] + [j + 1 for j in joins[1:]]
+        if (last_node, chain[-1][0]) in diverges_at:
+            d = along_main(last_node, chain[-1][0])
+            reach = min(6.0, 0.45 * math.dist(line[-1], line[-2]))
+            line.insert(len(line) - 1, (line[-1][0] + d[0] * reach, line[-1][1] + d[1] * reach))
+            joins[-1] += 1
+
+        pinned = {j for (k, forward), j in zip(chain, joins) if junction[ends(k, forward)[0]][0] == "diamond"}
+        smooth, landed = fillet(line, keep=joins, pinned=pinned)
         for j, (k, forward) in enumerate(chain):
             a, b = landed[joins[j]], landed[joins[j + 1]]
-            middle = [[x, y, 0.0] for x, y in smooth[a + 1:b]]
+            # Points closer than 5 cm to their neighbour (a node landing beside a curve point) add nothing.
+            middle = []
+            for x, y in smooth[a + 1:b]:
+                if math.dist((x, y), smooth[a] if not middle else middle[-1][:2]) > 0.05 and math.dist((x, y), smooth[b]) > 0.05:
+                    middle.append([x, y, 0.0])
             edges[k]["points"] = middle if forward else list(reversed(middle))
             start, end = ends(k, forward)
             for node, index in ((start, a), (end, b)):
                 nodes[node]["position"] = [smooth[index][0], smooth[index][1], 0.0]
-                position[node] = smooth[index]
 
 
 def _maxspeed(text):

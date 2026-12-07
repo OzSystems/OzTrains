@@ -47,6 +47,45 @@ void FRailSimWorld::RemoveVehicle(FRailVehicleId Vehicle)
 	}
 }
 
+bool FRailSimWorld::IsPointsOccupied(FRailNodeId Node) const
+{
+	if (!Graph.IsValidNode(Node))
+	{
+		return false;
+	}
+	// A tram's body covers half its length either side of its position; allow a little more.
+	constexpr double Margin = 3.0;
+	const FVector At = Graph.GetNode(Node).Position;
+	for (const FRailVehicle& Vehicle : Vehicles)
+	{
+		const FRailPosition& Position = Vehicle.GetState().Position;
+		if (Graph.IsValidEdge(Position.Edge)
+			&& FVector::Dist(Graph.Locate(Position), At) < 0.5 * Vehicle.GetSpec().LengthMetres + Margin)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FRailSimWorld::RequestPoints(FRailNodeId Node, bool bReverse)
+{
+	FRailPoints Points;
+	if (!Graph.GetPoints(Node, Points))
+	{
+		return false;
+	}
+	if (Graph.IsPointsReversed(Node) == bReverse)
+	{
+		return true;
+	}
+	if (IsPointsOccupied(Node))
+	{
+		return false;
+	}
+	return Graph.SetPoints(Node, bReverse);
+}
+
 void FRailSimWorld::RequestControls(FRailVehicleId Vehicle, const FRailVehicleControls& Controls)
 {
 	if (Vehicles.IsValidIndex(Vehicle))

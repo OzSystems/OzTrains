@@ -73,12 +73,23 @@ void FRailVehicle::Step(const FRailGraph& Graph, double DeltaSeconds)
 	}
 
 	// Trapezoidal step: average speed over the step.
-	const double Metres = 0.5 * (Speed + NewSpeed) * DeltaSeconds;
+	double Metres = 0.5 * (Speed + NewSpeed) * DeltaSeconds;
 	State.Speed = NewSpeed;
 
+	// End of the line: the vehicle stops dead when its leading end reaches it, half its length ahead of its middle.
+	if (Metres != 0.0)
+	{
+		const int8 Travel = static_cast<int8>(State.Facing * (Metres > 0.0 ? 1 : -1));
+		const double HalfLength = 0.5 * Spec.LengthMetres;
+		const double Room = Graph.DistanceToLineEnd(State.Position, Travel, FMath::Abs(Metres) + HalfLength + 1.0) - HalfLength;
+		if (FMath::Abs(Metres) >= Room)
+		{
+			Metres = FMath::Sign(Metres) * FMath::Max(Room, 0.0);
+			State.Speed = 0.0;
+		}
+	}
 	if (Metres != 0.0 && !Graph.Move(State.Position, State.Facing, Metres))
 	{
-		// End of the line: the vehicle stops dead.
 		State.Speed = 0.0;
 	}
 }

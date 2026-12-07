@@ -188,8 +188,10 @@ bool FRailVehicleEndOfLineTest::RunTest(const FString& Parameters)
 	World.RequestControls(Tram, Controls(1.0, 0.0, ERailReverser::Reverse));
 	RunFor(World, 30.0);
 
+	// It stops when its trailing end, now leading, reaches the start: half its length short of it.
 	const FRailVehicleState& State = World.GetVehicle(Tram).GetState();
-	TestEqual(TEXT("Reversing runs to the start of the line"), State.Position.Distance, 0.0);
+	const double HalfLength = 0.5 * World.GetVehicle(Tram).GetSpec().LengthMetres;
+	TestTrue(TEXT("Reversing runs until its end reaches the start of the line"), FMath::IsNearlyEqual(State.Position.Distance, HalfLength, 1e-6));
 	TestEqual(TEXT("And stops there"), State.Speed, 0.0);
 
 	World.RemoveVehicle(Tram);

@@ -38,7 +38,7 @@ namespace OzHud
 	FSlateFontInfo Caption() { return Font("Bold", 9, 220); }
 
 	/** The driver's display: size, and gap from the bottom of the screen. */
-	constexpr float PanelWidth = 840.0f;
+	constexpr float PanelWidth = 1000.0f;
 	constexpr float PanelHeight = 200.0f;
 	constexpr float ScreenMargin = 24.0f;
 }
@@ -101,7 +101,9 @@ void SOzTrainsOverlay::Construct(const FArguments& InArgs)
 
 	PanelBrush = MakeShared<FSlateRoundedBoxBrush>(FLinearColor::White, 16.0f);
 	PillBrush = MakeShared<FSlateRoundedBoxBrush>(FLinearColor::White, 6.0f);
-	CircleBrush = MakeShared<FSlateRoundedBoxBrush>(FLinearColor::White, 100.0f);
+	// No radius: rounds to half its height, so any square drawn with it is a circle. (A fixed radius
+	// larger than half the box draws nothing.)
+	CircleBrush = MakeShared<FSlateRoundedBoxBrush>(FLinearColor::White);
 }
 
 FVector2D SOzTrainsOverlay::ComputeDesiredSize(float LayoutScaleMultiplier) const
@@ -157,9 +159,9 @@ void SOzTrainsOverlay::PaintDriverDisplay(FPainter& P, const FOzTrainsHUDData& D
 	P.Box(Origin, FVector2f(PanelWidth, PanelHeight), PanelBrush.Get(), Alpha(Ink, 0.84f));
 	P.Box(Origin + FVector2f(24.0f, 0.0f), FVector2f(56.0f, 3.0f), PillBrush.Get(), Gold, true);
 
-	// Sections, left to right: speed, controller, status, next stop.
-	const float Columns[] = { 0.0f, 250.0f, 420.0f, 640.0f, PanelWidth };
-	for (int32 Index = 1; Index < 4; ++Index)
+	// Sections, left to right: speed, controller, status, points, next stop.
+	const float Columns[] = { 0.0f, 250.0f, 420.0f, 640.0f, 800.0f, PanelWidth };
+	for (int32 Index = 1; Index < 5; ++Index)
 	{
 		const float X = Origin.X + Columns[Index];
 		P.Lines({ FVector2f(X, Origin.Y + 22.0f), FVector2f(X, Origin.Y + PanelHeight - 22.0f) }, Alpha(Cream, 0.08f), 1.0f);
@@ -168,7 +170,8 @@ void SOzTrainsOverlay::PaintDriverDisplay(FPainter& P, const FOzTrainsHUDData& D
 	PaintSpeedDial(P, Data, Origin + FVector2f(125.0f, 104.0f));
 	PaintController(P, Data, Origin + FVector2f(Columns[1] + 26.0f, 22.0f));
 	PaintStatus(P, Data, Origin + FVector2f(Columns[2] + 26.0f, 22.0f));
-	PaintNextStop(P, Data, Origin + FVector2f(Columns[3] + 26.0f, 22.0f), Columns[4] - Columns[3] - 52.0f);
+	PaintPoints(P, Data, Origin + FVector2f(Columns[3] + 26.0f, 22.0f));
+	PaintNextStop(P, Data, Origin + FVector2f(Columns[4] + 26.0f, 22.0f), Columns[5] - Columns[4] - 52.0f);
 
 	// The time, top right.
 	const FDateTime Now = FDateTime::Now();
@@ -392,6 +395,45 @@ void SOzTrainsOverlay::PaintStatus(FPainter& P, const FOzTrainsHUDData& Data, co
 	P.Text(At + FVector2f(16.0f, 0.0f), Word, StateFont, Colour);
 }
 
+void SOzTrainsOverlay::PaintPoints(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Origin) const
+{
+	P.Text(Origin, TEXT("POINTS"), Caption(), Alpha(Cream, 0.45f));
+	if (!Data.bHasPoints)
+	{
+		P.Text(Origin + FVector2f(0.0f, 22.0f), TEXT("None ahead"), Font("Bold", 13), Alpha(Cream, 0.5f));
+		P.Text(Origin + FVector2f(0.0f, 44.0f), TEXT("within 400 m"), Font("Regular", 10), Alpha(Cream, 0.4f));
+		return;
+	}
+
+	// A Y of track: the way set drawn bright, the other faint.
+	const FLinearColor Set = Data.bPointsLocked ? Amber : Cream;
+	const FVector2f Toe = Origin + FVector2f(14.0f, 66.0f);
+	const FVector2f Heel = Toe - FVector2f(0.0f, 14.0f);
+	const float Side = -static_cast<float>(Data.PointsReverseSide); // Screen x grows to the right; left is negative.
+	const TArray<FVector2f> Straight = { Toe, Heel, Heel - FVector2f(0.0f, 30.0f) };
+	const TArray<FVector2f> Diverging = { Toe, Heel, Heel + FVector2f(Side * 16.0f, -26.0f) };
+	P.Lines(Data.bPointsReversed ? Straight : Diverging, Alpha(Cream, 0.2f), 3.0f);
+	P.Lines(Data.bPointsReversed ? Diverging : Straight, Set, 3.0f);
+	const FVector2f Tip = Data.bPointsReversed ? Diverging.Last() : Straight.Last();
+	const FVector2f Back = (Data.bPointsReversed ? (Diverging.Last() - Heel) : (Straight.Last() - Heel)).GetSafeNormal();
+	const FVector2f Across(-Back.Y, Back.X);
+	P.Lines({ Tip - Back * 8.0f + Across * 5.0f, Tip, Tip - Back * 8.0f - Across * 5.0f }, Set, 3.0f);
+
+	const FString Way = !Data.bPointsReversed ? TEXT("STRAIGHT") : (Data.PointsReverseSide > 0 ? TEXT("LEFT") : TEXT("RIGHT"));
+	const FVector2f Text = Origin + FVector2f(42.0f, 20.0f);
+	P.Text(Text, Way, Font("Bold", 13), Set);
+	P.Text(Text + FVector2f(0.0f, 22.0f), Data.bPointsLocked ? TEXT("UNDER TRAM") : FString::Printf(TEXT("%d m"), FMath::RoundToInt32(Data.PointsMetres)),
+		Font("BoldCondensed", Data.bPointsLocked ? 14 : 22), Data.bPointsLocked ? Amber : Cream);
+	if (Data.bDriving && !Data.bPointsLocked)
+	{
+		P.Text(Origin + FVector2f(0.0f, 112.0f), TEXT("T TO CHANGE"), Font("Bold", 8, 150), Alpha(Cream, 0.4f));
+	}
+	else if (Data.bPointsLocked)
+	{
+		P.Text(Origin + FVector2f(0.0f, 112.0f), TEXT("LOCKED"), Font("Bold", 8, 150), Amber);
+	}
+}
+
 void SOzTrainsOverlay::PaintNextStop(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Origin, float Width) const
 {
 	P.Text(Origin, TEXT("NEXT STOP"), Caption(), Alpha(Cream, 0.45f));
@@ -480,6 +522,7 @@ void SOzTrainsOverlay::PaintKeyGuide(FPainter& P, const FOzTrainsHUDData& Data, 
 		Entries.Add({ { TEXT("X") }, TEXT("Coast") });
 		Entries.Add({ { TEXT("R"), TEXT("V") }, TEXT("Reverser forward / back") });
 		Entries.Add({ { TEXT("Q"), TEXT("P") }, TEXT("Doors left / right") });
+		Entries.Add({ { TEXT("T") }, TEXT("Points ahead") });
 		Entries.Add({ { TEXT("E") }, TEXT("Emergency brake") });
 		Entries.Add({ { TEXT("F") }, TEXT("Stand up") });
 		Entries.Add({ { TEXT("H") }, TEXT("Hide keys") });

@@ -39,6 +39,15 @@ struct FOzTrainsHUDData
 	/** This player's own lever: +1 full power, 0 coast, -1 full service brake. */
 	float Lever = -1.0f;
 
+	// The next points the train would meet facing, from its leading end.
+	bool bHasPoints = false;
+	float PointsMetres = 0.0f;
+	bool bPointsReversed = false;
+	/** Which side the diverging way leaves to: +1 left, -1 right. */
+	int8 PointsReverseSide = 1;
+	/** The train is on them, so they cannot be changed. */
+	bool bPointsLocked = false;
+
 	// The next platform ahead, by the train's middle to the platform's middle along the track.
 	bool bHasNextStop = false;
 	FString NextStation;

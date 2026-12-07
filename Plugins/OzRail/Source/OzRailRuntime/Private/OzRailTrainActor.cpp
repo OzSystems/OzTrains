@@ -67,6 +67,34 @@ void AOzRailTrainActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME_CONDITION(AOzRailTrainActor, bReverseBodyMesh, COND_InitialOnly);
 }
 
+bool AOzRailTrainActor::FindPointsAhead(double Range, FRailNodeId& OutNode, double& OutFrontDistance) const
+{
+	const UOzRailWorldSubsystem* Rail = GetRail();
+	if (Rail == nullptr || !Rail->GetSim().GetGraph().IsValidEdge(DisplayState.Position.Edge))
+	{
+		return false;
+	}
+
+	int8 Travel = DisplayState.Facing;
+	if (FMath::Abs(DisplayState.Speed) > 0.1)
+	{
+		Travel = static_cast<int8>(Travel * (DisplayState.Speed > 0.0 ? 1 : -1));
+	}
+	else if (DisplayState.Controls.Reverser == ERailReverser::Reverse)
+	{
+		Travel = static_cast<int8>(-Travel);
+	}
+
+	const double HalfLength = 0.5 * Spec.LengthMetres;
+	double FromMiddle = 0.0;
+	if (!Rail->GetSim().GetGraph().FindFacingPointsAhead(DisplayState.Position, Travel, Range + HalfLength, OutNode, FromMiddle))
+	{
+		return false;
+	}
+	OutFrontDistance = FromMiddle - HalfLength;
+	return true;
+}
+
 UOzRailWorldSubsystem* AOzRailTrainActor::GetRail() const
 {
 	const UWorld* World = GetWorld();
@@ -226,8 +254,13 @@ void AOzRailTrainActor::Tick(float DeltaSeconds)
 		const FRailSimWorld& Sim = Rail->GetSim();
 		if (Sim.IsValidVehicle(VehicleId))
 		{
+			const FRailEdgeId EdgeBefore = DisplayState.Position.Edge;
 			DisplayState = Sim.GetVehicle(VehicleId).GetState();
 			VehicleState = FOzRailVehicleNetState::FromSim(DisplayState);
+			if (DisplayState.Position.Edge != EdgeBefore)
+			{
+				UE_LOG(LogOzRail, Log, TEXT("%s now on edge %d"), *GetName(), DisplayState.Position.Edge);
+			}
 		}
 	}
 	else

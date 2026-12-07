@@ -72,6 +72,10 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerToggleCabDoor(int32 Door);
 
+	/** Throws the next points ahead of the train the other way. The host finds them itself. */
+	UFUNCTION(Server, Reliable)
+	void ServerTogglePoints();
+
 	UFUNCTION(Server, Reliable)
 	void ServerRequestControls(const FOzRailControlRequest& Request);
 
@@ -97,6 +101,7 @@ private:
 	bool bDoorsOpenLeft = false;
 	bool bDoorsOpenRight = false;
 	bool bStartLeverApplied = false;
+	bool bThrowPointsSoon = false;
 	FOzRailControlRequest LastSent;
 	bool bHasSent = false;
 

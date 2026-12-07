@@ -36,6 +36,7 @@ private:
 	void PaintSpeedDial(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Centre) const;
 	void PaintController(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Origin) const;
 	void PaintStatus(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Origin) const;
+	void PaintPoints(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Origin) const;
 	void PaintNextStop(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Origin, float Width) const;
 	void PaintKeyGuide(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Screen) const;
 	void PaintPrompts(FPainter& P, const FOzTrainsHUDData& Data, const FVector2f& Screen) const;

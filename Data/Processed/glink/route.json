@@ -18,14 +18,5 @@
    "osm_base": "2026-12-06T08:31:30Z"
   }
  ],
- "skipped_ways": [
-  {
-   "osm_way": 1556357218,
-   "service": "crossover"
-  },
-  {
-   "osm_way": 1556357219,
-   "service": "crossover"
-  }
- ]
+ "skipped_ways": []
 }

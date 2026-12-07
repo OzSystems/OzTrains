@@ -62,8 +62,8 @@
    ],
    "osm_way": 1590335976,
    "stop": {
-    "edge": 1,
-    "distance": 71.237,
+    "edge": 17,
+    "distance": 0.0,
     "off_track": 0.0,
     "osm_node": 14196405669
    }

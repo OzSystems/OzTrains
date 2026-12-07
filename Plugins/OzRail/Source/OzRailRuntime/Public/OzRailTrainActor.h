@@ -113,6 +113,17 @@ public:
 	/** Latest state: from the sim on the host, as replicated on clients. */
 	const FOzRailVehicleNetState& GetVehicleState() const { return VehicleState; }
 
+	/**
+	 * The next points this train would meet facing, the way it is moving (or,
+	 * standing, the way its reverser is set), within Range metres of its
+	 * leading end. OutFrontDistance is from the leading end; below about 3 m
+	 * the train is on them, so they cannot be thrown.
+	 */
+	bool FindPointsAhead(double Range, FRailNodeId& OutNode, double& OutFrontDistance) const;
+
+	/** How far ahead of its leading end a driver can set points. */
+	static constexpr double PointsControlRange = 400.0;
+
 	const FRailVehicleSpec& GetSpec() const { return Spec; }
 
 protected:

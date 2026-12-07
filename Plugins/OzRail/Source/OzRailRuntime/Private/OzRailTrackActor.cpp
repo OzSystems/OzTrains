@@ -4,8 +4,11 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Net/UnrealNetwork.h"
 #include "OzRailCoordinates.h"
+#include "OzRailLog.h"
 #include "OzRailWorldSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -88,6 +91,72 @@ void AOzRailTrackActor::BeginPlay()
 	EnsureBuilt();
 }
 
+void AOzRailTrackActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AOzRailTrackActor, ReversedPoints);
+}
+
+bool AOzRailTrackActor::RequestPoints(FRailNodeId Node, bool bReverse)
+{
+	UOzRailWorldSubsystem* Rail = GetWorld() ? GetWorld()->GetSubsystem<UOzRailWorldSubsystem>() : nullptr;
+	if (!HasAuthority() || Rail == nullptr || !OwnsNode(Node))
+	{
+		return false;
+	}
+	if (!Rail->GetSim().RequestPoints(Node, bReverse))
+	{
+		UE_LOG(LogOzRail, Log, TEXT("%s: points at node %d not thrown: a train is standing on them"), *GetName(), Node);
+		return false;
+	}
+
+	ReversedPoints.Reset();
+	for (const FRailNodeId Reversed : Rail->GetSim().GetGraph().GetReversedPoints())
+	{
+		if (OwnsNode(Reversed))
+		{
+			ReversedPoints.Add(Reversed);
+		}
+	}
+	ReversedPoints.Sort();
+	UE_LOG(LogOzRail, Log, TEXT("%s: points at node %d set %s"), *GetName(), Node, bReverse ? TEXT("reverse") : TEXT("normal"));
+	return true;
+}
+
+AOzRailTrackActor* AOzRailTrackActor::FindOwnerOfNode(const UWorld* World, FRailNodeId Node)
+{
+	if (World != nullptr)
+	{
+		for (TActorIterator<AOzRailTrackActor> It(World); It; ++It)
+		{
+			if (It->OwnsNode(Node))
+			{
+				return *It;
+			}
+		}
+	}
+	return nullptr;
+}
+
+void AOzRailTrackActor::OnRep_ReversedPoints()
+{
+	ApplyReversedPoints();
+}
+
+void AOzRailTrackActor::ApplyReversedPoints()
+{
+	UOzRailWorldSubsystem* Rail = GetWorld() ? GetWorld()->GetSubsystem<UOzRailWorldSubsystem>() : nullptr;
+	if (Rail == nullptr || FirstNode == INDEX_NONE || HasAuthority())
+	{
+		return; // The host's graph is where ReversedPoints comes from.
+	}
+	FRailGraph& Graph = Rail->GetSim().GetGraph();
+	for (FRailNodeId Node = FirstNode; Node < EndNode; ++Node)
+	{
+		Graph.SetPoints(Node, ReversedPoints.Contains(Node));
+	}
+}
+
 const FRailGraph* AOzRailTrackActor::GetGraph() const
 {
 	const UOzRailWorldSubsystem* Rail = GetWorld() ? GetWorld()->GetSubsystem<UOzRailWorldSubsystem>() : nullptr;
@@ -109,12 +178,16 @@ bool AOzRailTrackActor::EnsureBuilt()
 
 	FRailGraph& Graph = Rail->GetSim().GetGraph();
 	const FRailEdgeId Before = Graph.NumEdges();
+	const FRailNodeId NodesBefore = Graph.NumNodes();
 	if (!AddToGraph(Graph) || Graph.NumEdges() == Before)
 	{
 		return false;
 	}
 	FirstEdge = Before;
 	EndEdge = Graph.NumEdges();
+	FirstNode = NodesBefore;
+	EndNode = Graph.NumNodes();
+	ApplyReversedPoints();
 
 	Tint(Ground, FLinearColor(0.16f, 0.22f, 0.12f));
 	Tint(Rails, FLinearColor(0.25f, 0.23f, 0.22f));

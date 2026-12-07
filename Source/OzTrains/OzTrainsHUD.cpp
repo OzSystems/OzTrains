@@ -5,6 +5,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
+#include "Misc/CommandLine.h"
 #include "OzRailTrackActor.h"
 #include "OzRailTrainActor.h"
 #include "OzRailWorldSubsystem.h"
@@ -58,7 +59,8 @@ void AOzTrainsHUD::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	if (PlayerOwner != nullptr && PlayerOwner->WasInputKeyJustPressed(EKeys::H))
+	static const bool bIgnoreKeys = FParse::Param(FCommandLine::Get(), TEXT("IgnoreKeys"));
+	if (!bIgnoreKeys && PlayerOwner != nullptr && PlayerOwner->WasInputKeyJustPressed(EKeys::H))
 	{
 		Data.bShowKeys = !Data.bShowKeys;
 	}
@@ -115,6 +117,21 @@ void AOzTrainsHUD::Gather(float DeltaSeconds)
 
 	Data.DriverEyeMetres = Train->DriverEyeMetres + Player->GetSeatNudgeMetres();
 	Data.bSeatNudged = !Player->GetSeatNudgeMetres().IsNearlyZero();
+
+	Data.bHasPoints = false;
+	FRailNodeId PointsNode = INDEX_NONE;
+	double PointsMetres = 0.0;
+	const UOzRailWorldSubsystem* Rail = GetWorld()->GetSubsystem<UOzRailWorldSubsystem>();
+	FRailPoints Points;
+	if (Rail != nullptr && Train->FindPointsAhead(AOzRailTrainActor::PointsControlRange, PointsNode, PointsMetres)
+		&& Rail->GetSim().GetGraph().GetPoints(PointsNode, Points))
+	{
+		Data.bHasPoints = true;
+		Data.PointsMetres = static_cast<float>(PointsMetres);
+		Data.bPointsReversed = Rail->GetSim().GetGraph().IsPointsReversed(PointsNode);
+		Data.PointsReverseSide = Points.ReverseSide;
+		Data.bPointsLocked = PointsMetres < 3.0;
+	}
 
 	NextStopTimer -= DeltaSeconds;
 	if (NextStopTimer <= 0.0f)

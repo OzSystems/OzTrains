@@ -168,6 +168,7 @@ The cab is through the door in the middle of its back wall.
 | R / V | Reverser forward / back (only at a stand) |
 | E | Emergency brake on / off |
 | Q / P | Doors on the left / right open or close (open only at a stand) |
+| T | Throw the next points ahead the other way (not while the tram is on them) |
 | Arrows, PgUp / PgDn | Nudge your seat position; Home resets it |
 | F | Stand up |
 
@@ -184,10 +185,21 @@ The tram starts with the brake fully on and the reverser in neutral: press R,
 then hold W. With any door open there is no traction and the brake is held on.
 The platform is on the right as the tram starts, so P opens the doors to it.
 Running north from Burleigh Heads the track ends after about 1.7 km, and the
-tram stops dead there.
+tram stops dead there, as it does with its end at a buffer stop.
+
+South of the platform the two tracks run on to buffer stops, with a scissors
+crossover between them. To change tracks the way a terminating tram does:
+from platform 1, set the reverser back (V) and the display's points section
+shows the points ahead the way you are going. T sets them LEFT for the
+crossover. Drive back over it to the far track, stop short of the buffer
+stop, then reverser forward (R) and drive north into platform 2. Points are
+trailable: coming off either diverging track a tram always runs onto the
+common one.
 
 For testing, `-StartInCab` starts you in the driver's seat, `-StartLever=0.5`
-(with it) sets the reverser forward and the lever there, and
+(with it) sets the reverser forward (or as `-StartReverser=-1` says) and the
+lever there, `-StartPoints` throws the first points ahead, `-IgnoreKeys`
+keeps the keyboard out of a scripted run, and
 `-StartAt=X,Y,Z,Bearing,Pitch` starts you at a viewpoint in route metres from
 the station (above 3 m you hover).
 
@@ -274,8 +286,16 @@ one go.
   by whoever is next to them, open or shut for everyone. `UOzRailVehicleModel` describes a
   vehicle's body and door parts, each with its opening path; the train actor
   moves the parts from the sim's door state.
-- `OzRailTests`: seven tests covering the graph, fixed stepping, traction,
-  braking, doors and running off the end of the line.
+- Points and diamonds: the sim works out from the track's shape which node
+  is a set of points (its common leg, straight and diverging ways) and which
+  is a diamond. Facing moves go as the points are set, trailing moves go onto
+  the common leg, and a diamond is crossed straight. Points are thrown only
+  through `FRailSimWorld::RequestPoints`, which refuses while a tram stands on
+  them; the track actor replicates them to clients. A tram stops with its
+  end, not its middle, at the end of the line.
+- `OzRailTests`: eleven tests covering the graph, points, diamonds, fixed
+  stepping, traction, braking, doors, running off the end of the line, and a
+  run over the Burleigh Heads scissors crossover on the real track data.
 - `OzRailEditor`: an empty shell that compiles.
 - `Content/OzTrains/Routes/TestOval/L_TestOval`: sky and light only, made by
   `Tools/scripts/make_test_oval_map.py`. It is a scratch map with nothing
@@ -287,9 +307,10 @@ one go.
   `Plugins/`, so it stays out of the repo.
 - **Real vehicle figures**: mass, tractive effort and braking rates for the
   Flexity 2, with sources, in `Docs/rolling-stock/flexity2.md`.
-- **Points and signals**: the next sim pieces. Until points exist the
-  Burleigh Heads crossovers are drawn but cannot be driven over, so a tram
-  that runs into the terminus can only come back out on the same track.
+- **Signals and route setting**: points are worked by the driver (T) for
+  now; signals, and points set from a timetable or the signaller, come next.
+  Running through a crossover above its 15 km/h limit has no consequence
+  yet.
 - **Things OpenStreetMap does not say**: platform height, canopy size, pole
   positions and the track's surface are informed guesses (see
   `Plugins/OzRail/Source/OzRailRuntime/Private/Scenery/OzRailScenery.cpp`);

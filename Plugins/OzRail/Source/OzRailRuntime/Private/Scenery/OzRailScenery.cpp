@@ -23,6 +23,7 @@ namespace
 	constexpr double MarkZ = AOzRailTrackActor::RailTopMetres - 0.001;
 	constexpr double KerbZ = GroundZ + 0.15;
 	constexpr double PlatformZ = AOzRailTrackActor::PlatformTopMetres;
+	constexpr double RailTopZ = AOzRailTrackActor::RailTopMetres;
 
 	/** Contact wire height above rail top, and pole spacing. */
 	constexpr double WireHeight = 5.8;
@@ -733,8 +734,7 @@ namespace
 	void BuildOverhead(const FInputs& Inputs, const TArray<FDeck>& Decks, FMB& Solid, FMB& Detail)
 	{
 		const FRailGraph& Graph = *Inputs.Graph;
-		constexpr double RailTop = AOzRailTrackActor::RailTopMetres;
-		constexpr double Wire = RailTop + WireHeight;
+		constexpr double Wire = RailTopZ + WireHeight;
 		constexpr double Neighbour = 12.0;
 		constexpr double SharedPoleSpacing = 9.5;
 
@@ -766,7 +766,30 @@ namespace
 				Detail.Beam(Hanger, FVector(Track + Across * 0.25, Wire), 0.03, 0.03, Steel);
 			}
 		};
-		const auto OnDeck = [&](const FVector2D& Point) { return Decks.ContainsByPredicate([&](const FDeck& Deck) { return Deck.Contains(Point, 0.5); }); };
+		// A pole may not stand on a platform, nor within reach of any track (crossovers included).
+		const auto OnDeck = [&](const FVector2D& Point)
+		{
+			if (Decks.ContainsByPredicate([&](const FDeck& Deck) { return Deck.Contains(Point, 0.5); }))
+			{
+				return true;
+			}
+			for (int32 EdgeId = Inputs.FirstEdge; EdgeId < Inputs.EndEdge; ++EdgeId)
+			{
+				const TArray<FVector>& Line = Graph.GetEdge(EdgeId).Centreline;
+				for (int32 Index = 1; Index < Line.Num(); ++Index)
+				{
+					const FVector2D A(Line[Index - 1]);
+					const FVector2D B(Line[Index]);
+					const FVector2D AB = B - A;
+					const double T = AB.SizeSquared() > 0.0 ? FMath::Clamp((Point - A).Dot(AB) / AB.SizeSquared(), 0.0, 1.0) : 0.0;
+					if (FVector2D::Distance(A + AB * T, Point) < 2.2)
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		};
 
 		for (int32 EdgeId = Inputs.FirstEdge; EdgeId < Inputs.EndEdge; ++EdgeId)
 		{
@@ -834,7 +857,6 @@ namespace
 	 */
 	void BuildTrackForm(const FInputs& Inputs, FMB& Detail)
 	{
-		constexpr double RailTop = AOzRailTrackActor::RailTopMetres;
 		constexpr double HalfGauge = 0.5 * 1.435;
 		const FColor Slab = FMB::Colour(122, 120, 115);
 		const FColor RailSteel = FMB::Colour(112, 106, 100);
@@ -847,11 +869,11 @@ namespace
 			{
 				Flat.Add(FVector2D(Point));
 			}
-			Detail.Ribbon(Flat, 0.0, 2.9, RailTop - 0.002, Slab);
+			Detail.Ribbon(Flat, 0.0, 2.9, RailTopZ - 0.002, Slab);
 			for (const double Side : { -1.0, 1.0 })
 			{
-				Detail.Ribbon(Flat, Side * (HalfGauge - 0.06), 0.045, RailTop - 0.0012, Groove);
-				Detail.Ribbon(Flat, Side * HalfGauge, 0.06, RailTop + 0.0008, RailHead);
+				Detail.Ribbon(Flat, Side * (HalfGauge - 0.06), 0.045, RailTopZ - 0.0012, Groove);
+				Detail.Ribbon(Flat, Side * HalfGauge, 0.06, RailTopZ + 0.0008, RailHead);
 			}
 			return Flat;
 		};
@@ -872,7 +894,7 @@ namespace
 				for (int32 Index = 1; Index < Flat.Num(); ++Index)
 				{
 					const FVector2D Normal = Rotate90((Flat[Index] - Flat[Index - 1]).GetSafeNormal());
-					Detail.Beam(FVector(Flat[Index - 1] + Normal * Side, RailTop - 0.075), FVector(Flat[Index] + Normal * Side, RailTop - 0.075), 0.07, 0.15, RailSteel);
+					Detail.Beam(FVector(Flat[Index - 1] + Normal * Side, RailTopZ - 0.075), FVector(Flat[Index] + Normal * Side, RailTopZ - 0.075), 0.07, 0.15, RailSteel);
 				}
 			}
 		}
@@ -881,7 +903,6 @@ namespace
 	/** A buffer stop at each dead end: a steel frame over the rails with a yellow beam and a red lamp. */
 	void BuildBufferStops(const FInputs& Inputs, FMB& Solid, FMB& Detail)
 	{
-		constexpr double RailTop = AOzRailTrackActor::RailTopMetres;
 		const FRailGraph& Graph = *Inputs.Graph;
 		for (const int32 Node : Inputs.BufferStops)
 		{
@@ -900,14 +921,14 @@ namespace
 				const FVector2D Face = FVector2D(End) + Out * 1.0;
 				const FVector Forward(Out, 0.0);
 
-				Solid.Box(FVector(Face, RailTop + 0.75), Forward, FVector(0.3, 2.3, 0.45), Tactile);
+				Solid.Box(FVector(Face, RailTopZ + 0.75), Forward, FVector(0.3, 2.3, 0.45), Tactile);
 				for (const double Side : { -0.72, 0.72 })
 				{
 					const FVector2D Rail = Face + Across * Side;
-					Solid.Beam(FVector(Rail, RailTop), FVector(Rail, RailTop + 0.95), 0.18, 0.18, Steel);
-					Solid.Beam(FVector(Rail, RailTop + 0.9), FVector(Rail + Out * 1.8, RailTop), 0.14, 0.14, Steel);
+					Solid.Beam(FVector(Rail, RailTopZ), FVector(Rail, RailTopZ + 0.95), 0.18, 0.18, Steel);
+					Solid.Beam(FVector(Rail, RailTopZ + 0.9), FVector(Rail + Out * 1.8, RailTopZ), 0.14, 0.14, Steel);
 				}
-				Detail.Box(FVector(Face, RailTop + 1.05), Forward, FVector(0.12, 0.25, 0.12), FMB::Colour(255, 40, 30, 0.9f));
+				Detail.Box(FVector(Face, RailTopZ + 1.05), Forward, FVector(0.12, 0.25, 0.12), FMB::Colour(255, 40, 30, 0.9f));
 				break;
 			}
 		}

@@ -43,6 +43,16 @@ public:
 	 */
 	void RequestControls(FRailVehicleId Vehicle, const FRailVehicleControls& Controls);
 
+	/**
+	 * The one way points are thrown. Refused (false) if Node is not points,
+	 * or while a vehicle stands on them: within half its length, plus a
+	 * margin, of the node.
+	 */
+	bool RequestPoints(FRailNodeId Node, bool bReverse);
+
+	/** Whether a vehicle stands on the points at Node, so they cannot be thrown. */
+	bool IsPointsOccupied(FRailNodeId Node) const;
+
 private:
 	void Step();
 
