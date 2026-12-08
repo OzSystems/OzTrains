@@ -4,8 +4,9 @@ Intermediate/
 Saved/
 DerivedDataCache/
 
-# Packaged builds (Tools/scripts/package.ps1)
+# Packaged builds (Tools/scripts/package.ps1), and the file-order logs packaging writes
 /Packaged/
+/Build/*/FileOpenOrder/
 
 # Generated project files
 *.sln
