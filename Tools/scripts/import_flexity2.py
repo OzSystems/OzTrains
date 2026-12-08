@@ -1,4 +1,9 @@
-"""Imports the Flexity 2 tram model as /Game/ThirdParty/Flexity2/DA_Flexity2.
+"""Imports a Flexity 2 tram model as /Game/ThirdParty/<Tram>/DA_<Tram>.
+
+Which tram: OZ_TRAM (default Flexity2, the free model; GLinkTram is the G:link
+model from CGTrader). Its download goes under SourceArt/ThirdParty/<Tram>/. A
+.blend needs converting to glTF first, keeping its door animation (Blender:
+File > Export > glTF 2.0, "glTF Separate", animations on), into a folder there.
 
 The model is third-party and is not in the repo. Each developer downloads it
 for themselves (see SourceArt/README.md), extracts it anywhere under
@@ -36,12 +41,13 @@ import struct
 
 import unreal
 
-SOURCE_DIR = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "SourceArt", "ThirdParty", "Flexity2")
+TRAM = os.environ.get("OZ_TRAM", "Flexity2")
+SOURCE_DIR = os.path.join(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir()), "SourceArt", "ThirdParty", TRAM)
 SPLIT_DIR = os.path.join(SOURCE_DIR, "_split")
-DESTINATION = "/Game/ThirdParty/Flexity2"
+DESTINATION = f"/Game/ThirdParty/{TRAM}"
 DOOR_DESTINATION = f"{DESTINATION}/Doors"
-MESH_NAME = "SM_Flexity2"
-MODEL_NAME = "DA_Flexity2"
+MESH_NAME = f"SM_{TRAM}"
+MODEL_NAME = f"DA_{TRAM}"
 
 # In order of preference. glTF carries PBR materials most faithfully, and is
 # the only one whose door animation this reads.
@@ -55,8 +61,8 @@ EXCLUDED_SLOTS = ("Please_Read",)
 # Points sampled along each leaf's opening path.
 PATH_SAMPLES = 16
 
-# The cab's back wall has no door in the model, so one is cut out of the
-# middle of it, at both ends: this wide, from the floor up to this height
+# The free Flexity 2's cab back wall has no door, so one is cut out of the
+# middle of it, at both ends (only for that model): this wide, from the floor up to this height
 # above the rail (2.17 m is a line already in the wall). Metres.
 CAB_DOOR_WIDTH = 0.70
 CAB_DOOR_TOP = 2.167
@@ -203,8 +209,10 @@ class Gltf:
             self.extra_data = None
 
     def translation_track(self, node):
-        """[(time, local translation)] for node from the first animation, or None."""
-        for animation in self.json.get("animations", [])[:1]:
+        """[(time, local translation)] for node from the animation that moves it, or None.
+
+        The free model has one animation for every door; Blender exports one per door."""
+        for animation in self.json.get("animations", []):
             for channel in animation["channels"]:
                 if channel["target"].get("node") == node and channel["target"]["path"] == "translation":
                     sampler = animation["samplers"][channel["sampler"]]
@@ -375,7 +383,9 @@ def cut_cab_doors(gltf):
 
 def find_door_leaves(gltf):
     """Door leaves, each its panel and window, with its opening path in scene space (metres)."""
-    door_nodes = [i for i, n in enumerate(gltf.nodes) if "door" in n.get("name", "").lower() and "mesh" not in n]
+    # Door nodes: empties holding a leaf's parts (the free Flexity 2), or the leaf's
+    # mesh itself with its window as a child (the G:link model).
+    door_nodes = [i for i, n in enumerate(gltf.nodes) if "door" in n.get("name", "").lower()]
     # Only the outermost door nodes: a door node inside another belongs to it.
     door_nodes = [i for i in door_nodes if not any(a in door_nodes for a in _ancestors(gltf, i))]
 
@@ -401,6 +411,10 @@ def find_door_leaves(gltf):
         lo, hi = gltf.bounds(leaf["meshes"])
         leaf["centre"] = [(lo[k] + hi[k]) / 2 for k in range(3)]
 
+    if not leaves:
+        unreal.log_warning("No door nodes found in the model; importing it with its doors shut.")
+        return []
+
     # The side axis is the horizontal one along which every leaf sits about the
     # same distance out; the length axis is the other. glTF is Y up.
     side_axis = min((0, 2), key=lambda k: max(abs(l["centre"][k]) for l in leaves) - min(abs(l["centre"][k]) for l in leaves))
@@ -425,16 +439,38 @@ def find_door_leaves(gltf):
             break
 
     # The rest mirror the leaf opposite them: same slide, push out the other way.
+    # A tram is symmetric side to side and end to end: a leaf with no animation copies the
+    # leaf that is its mirror image across the side, across the middle, or both, mirroring
+    # the path to match. Repeated, since a copied leaf can be another's mirror image.
+    changed = True
+    while changed:
+        changed = False
+        for leaf in leaves:
+            if leaf["path"] is not None:
+                continue
+            for flip_along, flip_side in ((False, True), (True, False), (True, True)):
+                along = -leaf["centre"][length_axis] if flip_along else leaf["centre"][length_axis]
+                side = -leaf["centre"][side_axis] if flip_side else leaf["centre"][side_axis]
+                twins = [o for o in leaves if o["path"] is not None
+                         and abs(o["centre"][length_axis] - along) < 0.1
+                         and abs(o["centre"][side_axis] - side) < 0.1]
+                if twins:
+                    flips = {length_axis: flip_along, side_axis: flip_side}
+                    leaf["path"] = [tuple(-d[k] if flips.get(k) else d[k] for k in range(3)) for d in twins[0]["path"]]
+                    changed = True
+                    break
+            else:
+                # Or its partner in the same doorway, beside it on the same side: the two
+                # halves slide apart, so the same path with its slide reversed.
+                partners = [o for o in leaves if o["path"] is not None
+                            and abs(o["centre"][side_axis] - leaf["centre"][side_axis]) < 0.1
+                            and 0.5 < abs(o["centre"][length_axis] - leaf["centre"][length_axis]) < 1.1]
+                if partners:
+                    leaf["path"] = [tuple(-d[k] if k == length_axis else d[k] for k in range(3)) for d in partners[0]["path"]]
+                    changed = True
     for leaf in leaves:
-        if leaf["path"] is not None:
-            continue
-        opposite = [o for o in leaves if o["path"] is not None
-                    and abs(o["centre"][length_axis] - leaf["centre"][length_axis]) < 0.1
-                    and o["centre"][side_axis] * leaf["centre"][side_axis] < 0]
-        if opposite:
-            leaf["path"] = [tuple(-d[k] if k == side_axis else d[k] for k in range(3)) for d in opposite[0]["path"]]
-        else:
-            unreal.log_warning(f"Door leaf at {leaf['centre']} has no animation and nothing opposite to copy; it will not open.")
+        if leaf["path"] is None:
+            unreal.log_warning(f"Door leaf at {leaf['centre']} has no animation and no mirror image to copy; it will not open.")
             leaf["path"] = [(0.0, 0.0, 0.0)]
 
     for leaf in leaves:
@@ -456,9 +492,11 @@ def write_variant(gltf, keep_meshes, name):
         if "mesh" in node and i not in keep_meshes:
             del node["mesh"]
     data.pop("animations", None)
+    # Files the glTF names are beside it, which need not be SPLIT_DIR's parent.
+    prefix = os.path.relpath(os.path.dirname(os.path.abspath(gltf.path)), SPLIT_DIR).replace("\\", "/") + "/"
     for item in data.get("buffers", []) + data.get("images", []):
         if "uri" in item and not item["uri"].startswith("data:"):
-            item["uri"] = "../" + item["uri"]
+            item["uri"] = prefix + item["uri"]
     os.makedirs(SPLIT_DIR, exist_ok=True)
     path = os.path.join(SPLIT_DIR, name)
     json.dump(data, open(path, "w", encoding="utf-8"))
@@ -631,8 +669,15 @@ def use_body_materials(mesh):
 
 
 def walkable(mesh):
-    """Players walk in and around the tram: collide with the real polygons, not a hull."""
+    """Players walk in and around the tram: collide with the real polygons, not a hull.
+
+    And no Nanite: a tram is a few tens of thousands of vertices, and cooked for a
+    packaged game the Nanite build came out with NaN in its bounds, which got the
+    whole tram culled (invisible) there."""
     mesh.get_editor_property("body_setup").set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+    nanite = mesh.get_editor_property("nanite_settings")
+    nanite.enabled = False
+    mesh.set_editor_property("nanite_settings", nanite)
     mesh.modify()
 
 
@@ -767,7 +812,7 @@ def main():
     gltf, leaves = None, []
     if source.lower().endswith(".gltf"):
         gltf = Gltf(source)
-        leaves = find_door_leaves(gltf) + cut_cab_doors(gltf)
+        leaves = find_door_leaves(gltf) + (cut_cab_doors(gltf) if TRAM == "Flexity2" else [])
         unreal.log(f"Found {len(leaves)} door leaves; opening takes {max((l.get('open_seconds', 0) for l in leaves), default=0):.2f} s in the model")
     else:
         unreal.log_warning("Not a .gltf: importing the body only, doors shut.")

@@ -1,5 +1,14 @@
 # Real surroundings with Cesium and Google 3D Tiles
 
+**Not in use.** The photo tiles came out of the Burleigh Heads map on
+2026-12-08: Google's terms need its logo and data credits on screen whenever
+its tiles are, and the game is to carry no map-provider overlays. Removed with
+`Tools/scripts/remove_photo_tiles.py`, and the Cesium plugin dropped from
+`OzTrains.uproject`. To bring them back: add `{"Name": "CesiumForUnreal",
+"Enabled": true}` to the uproject's plugins (required, not optional: see the
+README's packaging notes), then follow "Setting up the map" below. The route
+track still finds a tileset by itself and fits its own world around it.
+
 The Burleigh Heads map (`Content/OzTrains/Routes/GLink/L_BurleighHeads`) has
 the real track, station and overhead line, plus streets, buildings and trees
 built from OpenStreetMap. This adds the real place around them, streamed

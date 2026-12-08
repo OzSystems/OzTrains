@@ -1,6 +1,7 @@
 #include "OzTrainsGameMode.h"
 
 #include "Engine/World.h"
+#include "Misc/CommandLine.h"
 #include "EngineUtils.h"
 #include "OzRailLog.h"
 #include "OzRailTestTrack.h"
@@ -8,6 +9,7 @@
 #include "OzRailTrainActor.h"
 #include "OzTrainsCharacter.h"
 #include "OzTrainsHUD.h"
+#include "World/OzTrainsLook.h"
 #include "World/OzTrainsSun.h"
 
 AOzTrainsGameMode::AOzTrainsGameMode()
@@ -66,6 +68,11 @@ void AOzTrainsGameMode::StartPlay()
 		if (Track && Track->EnsureBuilt() && Track->GetGeoOrigin(Latitude, Longitude))
 		{
 			OzTrains::Sun::Place(World, Latitude, Longitude, GetStartTimeUtc());
+		}
+		// -NoLook: the engine's defaults, to compare against.
+		if (!FParse::Param(FCommandLine::Get(), TEXT("NoLook")))
+		{
+			OzTrains::Look::Apply(World);
 		}
 
 		if (Track && Track->EnsureBuilt() && Track->GetStartPosition(Start, Facing))

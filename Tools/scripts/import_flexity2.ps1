@@ -3,12 +3,16 @@
 #
 # Runs import_flexity2.py in two stages, each in its own editor session:
 # Interchange only imports once per scripted session.
-param([string]$Engine = "C:\Program Files\Epic Games\UE_5.8")
+#
+#   import_flexity2.ps1                   the free Flexity 2 (SourceArt/ThirdParty/Flexity2)
+#   import_flexity2.ps1 -Tram GLinkTram   the G:link model (SourceArt/ThirdParty/GLinkTram)
+param([string]$Tram = "Flexity2", [string]$Engine = "C:\Program Files\Epic Games\UE_5.8")
 
 $project = (Resolve-Path (Join-Path $PSScriptRoot "..\..\OzTrains.uproject")).Path
 $script = Join-Path $PSScriptRoot "import_flexity2.py"
 $editor = Join-Path $Engine "Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 
+$env:OZ_TRAM = $Tram
 foreach ($stage in "body", "doors") {
     Write-Host "Importing: $stage"
     $env:OZ_IMPORT_STAGE = $stage
@@ -22,4 +26,5 @@ foreach ($stage in "body", "doors") {
     }
 }
 Remove-Item Env:OZ_IMPORT_STAGE
-Write-Host "Done: /Game/ThirdParty/Flexity2/DA_Flexity2"
+Remove-Item Env:OZ_TRAM
+Write-Host "Done: /Game/ThirdParty/$Tram/DA_$Tram"

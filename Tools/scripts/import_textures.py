@@ -140,15 +140,15 @@ def build_master():
     normal = mel.create_material_expression(material, unreal.MaterialExpressionVertexNormalWS, -1600, 750)
     colour = mel.create_material_expression(material, unreal.MaterialExpressionVertexColor, -1600, 850)
 
-    base = custom(material, PROJECT + "return Tex.Sample(TexSampler, uv).rgb;",
+    base = custom(material, PROJECT + "return Texture2DSample(Tex, TexSampler, uv).rgb;",
                   unreal.CustomMaterialOutputType.CMOT_FLOAT3, -1100, -400, "Tex", "Pos", "Nrm", "Tile")
     world_normal = custom(material, PROJECT + """
-float2 xy = Tex.Sample(TexSampler, uv).rg * 2.0 - 1.0;
+float2 xy = Texture2DSample(Tex, TexSampler, uv).rg * 2.0 - 1.0;
 float3 t = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
 float3 w = axis == 2 ? float3(t.x, t.y, t.z * sign(n.z)) : (axis == 0 ? float3(t.z * sign(n.x), t.x, t.y) : float3(t.x, t.z * sign(n.y), t.y));
 return normalize(w);
 """, unreal.CustomMaterialOutputType.CMOT_FLOAT3, -1100, -150, "Tex", "Pos", "Nrm", "Tile")
-    packed = custom(material, PROJECT + "return Tex.Sample(TexSampler, uv).rgb;",
+    packed = custom(material, PROJECT + "return Texture2DSample(Tex, TexSampler, uv).rgb;",
                     unreal.CustomMaterialOutputType.CMOT_FLOAT3, -1100, 100, "Tex", "Pos", "Nrm", "Tile")
     for node, param in ((base, "Colour"), (world_normal, "Normal"), (packed, "Packed")):
         mel.connect_material_expressions(params[param], "", node, "Tex")

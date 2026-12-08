@@ -118,6 +118,14 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 	FindTrain();
 	if (HasAuthority())
 	{
+		// Nothing in the world is this low: anyone down here fell through it. Back aboard.
+		constexpr double LowestGroundMetres = -60.0;
+		if (bBoarded && Seat == INDEX_NONE && OzRail::UnrealToSim(GetActorLocation()).Z < LowestGroundMetres)
+		{
+			UE_LOG(LogOzRail, Warning, TEXT("%s fell out of the world; putting them back aboard"), *GetName());
+			GetCharacterMovement()->StopMovementImmediately();
+			bBoarded = false;
+		}
 		BoardOnce();
 	}
 

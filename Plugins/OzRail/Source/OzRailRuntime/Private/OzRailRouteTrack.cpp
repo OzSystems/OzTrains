@@ -2,7 +2,9 @@
 
 #include "Dom/JsonObject.h"
 #include "CollisionQueryParams.h"
+#include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "OzRailCoordinates.h"
@@ -511,6 +513,76 @@ void AOzRailRouteTrack::BuildScenery()
 	Inputs.BufferStops = BufferStopNodes;
 	Inputs.bCorridorOnly = bCorridorOnly;
 	Inputs.Ground = Ground.Get();
+
+	// Real trees and plants where their models have been imported (CC0, from Poly Haven):
+	// each kind of procedural tree maps to a few models, picked by the tree's seed.
+	struct FModelChoice { const TCHAR* Asset; float Weight; FFloatInterval Scale; };
+	const TMap<FString, TArray<FModelChoice>> Choices =
+	{
+		// Scaled to Gold Coast street-tree sizes: the jacaranda model is a 19.5 m giant, the
+		// "island" trees 2.6 to 5 m saplings; street trees here are mostly 8 to 13 m.
+		{ TEXT("broadleaf"), {
+			{ TEXT("jacaranda_tree"), 0.2f, FFloatInterval(0.45f, 0.65f) },
+			{ TEXT("island_tree_01"), 0.3f, FFloatInterval(1.6f, 2.2f) },
+			{ TEXT("island_tree_02"), 0.25f, FFloatInterval(2.2f, 3.0f) },
+			{ TEXT("island_tree_03"), 0.25f, FFloatInterval(3.0f, 4.0f) } } },
+		{ TEXT("shrub"), {
+			{ TEXT("shrub_01"), 0.4f, FFloatInterval(0.8f, 1.3f) },
+			{ TEXT("shrub_02"), 0.3f, FFloatInterval(0.8f, 1.2f) },
+			{ TEXT("shrub_04"), 0.3f, FFloatInterval(0.8f, 1.3f) } } },
+	};
+	TMap<FString, UHierarchicalInstancedStaticMeshComponent*> ByAsset;
+	const auto ComponentFor = [this, &ByAsset](const TCHAR* Asset) -> UHierarchicalInstancedStaticMeshComponent*
+	{
+		if (UHierarchicalInstancedStaticMeshComponent** Found = ByAsset.Find(Asset))
+		{
+			return *Found;
+		}
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr,
+			*FString::Printf(TEXT("/Game/OzTrains/Environment/Vegetation/%s/SM_%s.SM_%s"), Asset, Asset, Asset), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		UHierarchicalInstancedStaticMeshComponent* Component = nullptr;
+		if (Mesh != nullptr)
+		{
+			Component = NewObject<UHierarchicalInstancedStaticMeshComponent>(this, FName(FString::Printf(TEXT("Vegetation_%s"), Asset)));
+			Component->SetupAttachment(RootComponent);
+			Component->SetUsingAbsoluteLocation(true);
+			Component->SetUsingAbsoluteRotation(true);
+			Component->SetUsingAbsoluteScale(true);
+			Component->SetStaticMesh(Mesh);
+			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Component->RegisterComponent();
+			Vegetation.Add(Component);
+		}
+		ByAsset.Add(Asset, Component);
+		return Component;
+	};
+	Inputs.PlaceModel = [&Choices, &ComponentFor](const FString& Kind, const FVector& Foot, uint32 Seed)
+	{
+		const TArray<FModelChoice>* Options = Choices.Find(Kind);
+		if (Options == nullptr)
+		{
+			return false;
+		}
+		FRandomStream Random(static_cast<int32>(Seed));
+		float Pick = Random.FRand();
+		const FModelChoice* Choice = &Options->Last();
+		for (const FModelChoice& Option : *Options)
+		{
+			if ((Pick -= Option.Weight) <= 0.0f)
+			{
+				Choice = &Option;
+				break;
+			}
+		}
+		UHierarchicalInstancedStaticMeshComponent* Component = ComponentFor(Choice->Asset);
+		if (Component == nullptr)
+		{
+			return false;
+		}
+		const float Scale = FMath::Lerp(Choice->Scale.Min, Choice->Scale.Max, Random.FRand());
+		Component->AddInstance(FTransform(FRotator(0.0, Random.FRandRange(0.0, 360.0), 0.0), OzRail::SimToUnreal(Foot), FVector(Scale)), true);
+		return true;
+	};
 	// Under photo tiles, the ground only where they are cut away.
 	Inputs.TerrainBounds = bPhotoTiles ? SceneryBounds : FBox2D(ForceInit);
 
@@ -552,6 +624,9 @@ void AOzRailRouteTrack::BuildScenery()
 		Mesh->SetUsingAbsoluteLocation(true);
 		Mesh->SetUsingAbsoluteRotation(true);
 		Mesh->SetUsingAbsoluteScale(true);
+		// Collision cooks in the background: done in place it holds the load up for 12 s or
+		// more. Players start on the tram's own floor meanwhile, and anyone who steps off
+		// and falls through before it is ready is put back aboard (AOzTrainsCharacter).
 		Mesh->bUseAsyncCooking = true;
 		Mesh->RegisterComponent();
 		Builder.Flush(*Mesh, bCollision, [&Surfaces](EOzSurface Surface) { return Surfaces[static_cast<int32>(Surface)]; });
@@ -561,6 +636,15 @@ void AOzRailRouteTrack::BuildScenery()
 	SolidScenery = MakeMesh(TEXT("SolidScenery"), Solid, true);
 	DetailScenery = MakeMesh(TEXT("DetailScenery"), Detail, false);
 
+	int32 Plants = 0;
+	for (const UHierarchicalInstancedStaticMeshComponent* Component : Vegetation)
+	{
+		Plants += Component->GetInstanceCount();
+	}
+	if (Plants > 0)
+	{
+		UE_LOG(LogOzRail, Log, TEXT("%s: %d trees and plants from %d models"), *GetName(), Plants, Vegetation.Num());
+	}
 	UE_LOG(LogOzRail, Log, TEXT("%s: scenery %s, %d + %d triangles in %.0f ms"), *GetName(),
 		bCorridorOnly ? TEXT("for the corridor only (photo tiles in the map)") : (Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)")),
 		Solid.Num(), Detail.Num(),

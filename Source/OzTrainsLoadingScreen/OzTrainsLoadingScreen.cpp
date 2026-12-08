@@ -152,6 +152,20 @@ public:
 										Dots
 									]
 								]
+								// The game's data credits: the ODbL and CC BY ask for them, and this is
+								// where they live rather than over the view while playing.
+								+ SVerticalBox::Slot()
+								.AutoHeight()
+								.HAlign(HAlign_Right)
+								.Padding(0.0f, 22.0f, 0.0f, 0.0f)
+								[
+									SNew(STextBlock)
+									.Text(NSLOCTEXT("OzTrains", "Credits",
+										"Map data © OpenStreetMap contributors (ODbL)  ·  Elevation © State of Queensland (CC BY 4.0)  ·  Textures and plants: Poly Haven (CC0)"))
+									.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
+									.ColorAndOpacity(FLinearColor(Cream.R, Cream.G, Cream.B, 0.5f))
+									.Justification(ETextJustify::Right)
+								]
 							]
 						]
 					]

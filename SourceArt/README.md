@@ -17,7 +17,38 @@ folders are git-ignored: this repo is public, so each developer downloads
 their own copy. Code and config that use these assets must cope with them
 missing.
 
-### Flexity 2 tram (placeholder)
+### G:link tram (the one the game uses)
+
+"Gold Coast GLink Light Rail Flexity 2 Tram Low-poly 3D model" from CGTrader,
+bought under CGTrader's Royalty Free licence (no AI). Use in the game,
+commercially too, and changes to it are allowed. Selling or re-uploading the
+files is not, and neither is using them to train or fine-tune AI models: don't
+give the model, its textures, or screenshots of it to AI tools.
+
+1. Buy and download it from CGTrader, and extract the zip, and the
+   `glink_textures.zip` inside it, into `SourceArt/ThirdParty/GLinkTram/`.
+2. Convert `glink_tram.blend` to glTF, keeping the door animation, into
+   `SourceArt/ThirdParty/GLinkTram/gltf/`. In Blender: File > Export >
+   glTF 2.0, format "glTF Separate", Animation on. Or headless:
+
+   ```
+   blender --background --disable-autoexec SourceArt/ThirdParty/GLinkTram/glink_tram.blend --python-expr "import bpy; bpy.ops.export_scene.gltf(filepath='SourceArt/ThirdParty/GLinkTram/gltf/glink_tram.gltf', export_format='GLTF_SEPARATE', export_animations=True)"
+   ```
+
+3. Close the editor, then from the project folder run:
+
+   ```
+   powershell -File Tools/scripts/import_flexity2.ps1 -Tram GLinkTram
+   ```
+
+   It creates `/Game/ThirdParty/GLinkTram/DA_GLinkTram`, which
+   `Config/DefaultGame.ini` points the tram at: the body with walkable
+   collision, and the passenger doors, which open along the paths in the
+   model's own door animation.
+
+The model comes with no sounds.
+
+### Flexity 2 tram (the earlier placeholder)
 
 "Gold Coast G:Link Light Rail Tram | Flexity 2" by JoTrain The Aussie,
 [on Sketchfab](https://sketchfab.com/3d-models/gold-coast-glink-light-rail-tram-flexity-2-a6299a7c02564329891de44e837dbf6d),

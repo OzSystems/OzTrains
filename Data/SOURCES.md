@@ -21,10 +21,10 @@ Later routes:
 
 - OpenStreetMap data is under the ODbL, which requires attribution and has
   share-alike terms for derived databases. Read the terms against what we ship.
-  The HUD already carries "Map data (c) OpenStreetMap contributors".
+  The loading screen carries "Map data (c) OpenStreetMap contributors (ODbL)".
 - Confirm the attribution wording each government dataset asks for and put it
-  in the game's credits. The HUD carries "Elevation (c) State of Queensland
-  (CC BY 4.0)" for the LiDAR.
+  in the game's credits. The loading screen carries "Elevation (c) State of
+  Queensland (CC BY 4.0)" for the LiDAR.
 - The LiDAR's dataset record says CC BY 4.0, but the image service we fetch
   it through is marked CC BY-NC (non-commercial). Fine for development. Before
   any paid release, confirm with Queensland Spatial which applies, or order

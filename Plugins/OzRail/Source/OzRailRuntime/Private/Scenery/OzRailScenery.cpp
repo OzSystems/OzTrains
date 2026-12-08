@@ -501,18 +501,51 @@ namespace
 		const FColor Bark = FMB::Colour(96, 78, 62);
 		if (Kind == TEXT("pine"))
 		{
-			// Norfolk Island pine: tall, with tiers of flat branches.
-			const double Height = Random.FRandRange(16.0, 24.0);
-			Detail.Cylinder(Foot, Height, 0.32, 0.06, 8, Bark, false);
-			const FColor Needles = FMB::Colour(Random.RandRange(34, 44), Random.RandRange(62, 74), Random.RandRange(38, 46));
-			const int32 Tiers = 8;
-			for (int32 Tier = 0; Tier < Tiers; ++Tier)
+			// Norfolk Island pine: a straight trunk with whorls of near-level branches a metre
+			// or so apart, each hung with drooping sprays of needles, and sky between the whorls.
+			const double Height = Random.FRandRange(18.0, 28.0);
+			Detail.Cylinder(Foot, Height, 0.42, 0.07, 9, Bark, false);
+			const FColor Needles[] = { FMB::Colour(38, 66, 40), FMB::Colour(44, 74, 44), FMB::Colour(33, 58, 36) };
+			const double FirstWhorl = Height * Random.FRandRange(0.22, 0.32);
+			for (double Z = FirstWhorl; Z < Height - 0.6; Z += Random.FRandRange(1.1, 1.6))
 			{
-				const double T = static_cast<double>(Tier) / Tiers;
-				const double Z = Height * (0.22 + 0.74 * T);
-				const double Radius = FMath::Lerp(3.6, 0.7, T) * Random.FRandRange(0.85, 1.1);
-				Detail.Cylinder(Foot + FVector(0.0, 0.0, Z - 0.5), 1.4, Radius, 0.0, 8, Needles);
+				const double T = (Z - FirstWhorl) / (Height - FirstWhorl); // 0 at the lowest whorl, 1 at the top
+				const double Length = FMath::Lerp(5.2, 0.7, FMath::Pow(T, 0.85)) * Random.FRandRange(0.8, 1.1);
+				const int32 Branches = Random.RandRange(5, 7);
+				const double Turn = Random.FRandRange(0.0, UE_TWO_PI);
+				for (int32 Branch = 0; Branch < Branches; ++Branch)
+				{
+					if (T < 0.6 && Random.FRand() < 0.12)
+					{
+						continue; // a branch lost here and there low down
+					}
+					const double Angle = Turn + UE_TWO_PI * (Branch + Random.FRandRange(-0.15, 0.15)) / Branches;
+					const FVector Out(FMath::Cos(Angle), FMath::Sin(Angle), 0.0);
+					const FVector Side(-Out.Y, Out.X, 0.0);
+					const FVector Base = Foot + FVector(0.0, 0.0, Z);
+					const FVector Tip = Base + Out * Length + FVector(0.0, 0.0, Length * 0.12); // tips turn up a little
+					Detail.Beam(Base, Tip, 0.08, 0.08, Bark);
+
+					// Sprays hang from both sides along the branch, shorter towards the tip.
+					const FColor& Colour = Needles[Random.RandRange(0, UE_ARRAY_COUNT(Needles) - 1)];
+					const int32 Sprays = FMath::Max(2, FMath::RoundToInt32(Length / 0.45));
+					for (int32 Spray = 0; Spray < Sprays; ++Spray)
+					{
+						const double Along = (Spray + 0.5) / Sprays;
+						const FVector On = FMath::Lerp(Base, Tip, Along);
+						const double Reach = FMath::Lerp(0.9, 0.45, Along) * Random.FRandRange(0.85, 1.15);
+						for (const double Hand : { -1.0, 1.0 })
+						{
+							const FVector Hang = On + Side * (Hand * Reach * 0.7) + Out * 0.25 - FVector(0.0, 0.0, Reach * 0.8);
+							const FVector Root0 = On - Out * 0.18;
+							const FVector Root1 = On + Out * 0.18;
+							Detail.Triangle(Root0, Root1, Hang, Colour); // both faces: seen from above and below
+							Detail.Triangle(Root1, Root0, Hang, Colour);
+						}
+					}
+				}
 			}
+			Detail.Cylinder(Foot + FVector(0.0, 0.0, Height - 0.6), 1.8, 0.28, 0.0, 6, Needles[0]); // the leader
 		}
 		else if (Kind == TEXT("palm"))
 		{
@@ -1048,6 +1081,59 @@ namespace
 					N(0, 0), N(1, 0), N(1, 1), N(0, 1), Look.Colour);
 			}
 		}
+
+		// Out to the horizon, when nothing else fills the distance: a skirt from each edge
+		// of the heightmap straight out, flat at that edge's own height (the drape holds the
+		// edge height beyond the grid), land as lawn and sea as sea, so the coast runs on.
+		if (!Bounds.bIsValid)
+		{
+			constexpr double Reach = 8000.0;
+			const FVector2D Far = Origin + FVector2D(Columns, Rows) * Size;
+			TArray<FVector2D> Edge;
+			for (int32 Column = 0; Column <= Columns; ++Column) { Edge.Add(Origin + FVector2D(Column * Size, 0.0)); }
+			for (int32 Row = 1; Row <= Rows; ++Row) { Edge.Add(FVector2D(Far.X, Origin.Y + Row * Size)); }
+			for (int32 Column = Columns - 1; Column >= 0; --Column) { Edge.Add(FVector2D(Origin.X + Column * Size, Far.Y)); }
+			for (int32 Row = Rows - 1; Row >= 1; --Row) { Edge.Add(FVector2D(Origin.X, Origin.Y + Row * Size)); }
+			const auto Out = [&](const FVector2D& P)
+			{
+				const double DX = P.X <= Origin.X + 0.1 ? -Reach : (P.X >= Far.X - 0.1 ? Reach : 0.0);
+				const double DY = P.Y <= Origin.Y + 0.1 ? -Reach : (P.Y >= Far.Y - 0.1 ? Reach : 0.0);
+				return P + FVector2D(DX, DY);
+			};
+			for (int32 Index = 0; Index < Edge.Num(); ++Index)
+			{
+				const FVector2D& A = Edge[Index];
+				const FVector2D& B = Edge[(Index + 1) % Edge.Num()];
+				const bool bSea = Ground.CoverAt(0.5 * (A.X + B.X), 0.5 * (A.Y + B.Y)) == FOzHeightmap::ECover::Water;
+				const FLook& Look = Looks[bSea ? static_cast<int32>(FOzHeightmap::ECover::Water) : static_cast<int32>(FOzHeightmap::ECover::Grass)];
+				const FSurface Scope(Solid, Look.Surface);
+				Solid.Quad(FVector(A, GroundZ), FVector(B, GroundZ), FVector(Out(B), GroundZ), FVector(Out(A), GroundZ), Look.Colour, FVector::UpVector);
+			}
+		}
+	}
+}
+
+namespace
+{
+	/** Shrubs scattered through scrub and woodland, one every few metres, jittered so no grid shows. */
+	void BuildUndergrowth(const FOzHeightmap& Ground, const FBox2D& Bounds, const TFunction<bool(const FString&, const FVector&, uint32)>& PlaceModel)
+	{
+		constexpr double Spacing = 7.0;
+		const FVector2D Origin = Ground.GetOrigin();
+		const FVector2D Far = Origin + FVector2D(Ground.GetWidth() - 1, Ground.GetHeight() - 1) * Ground.GetSpacing();
+		for (double Y = Origin.Y; Y < Far.Y; Y += Spacing)
+		{
+			for (double X = Origin.X; X < Far.X; X += Spacing)
+			{
+				FRandomStream Random = StreamAt(FVector2D(X, Y));
+				const FVector2D At(X + Random.FRandRange(-0.45, 0.45) * Spacing, Y + Random.FRandRange(-0.45, 0.45) * Spacing);
+				if ((Bounds.bIsValid && !Bounds.IsInside(At)) || Ground.CoverAt(At.X, At.Y) != FOzHeightmap::ECover::Wood || Random.FRand() < 0.35)
+				{
+					continue;
+				}
+				PlaceModel(TEXT("shrub"), FVector(At, GroundZ + Ground.OnGrid(At.X, At.Y, TerrainStep)), static_cast<uint32>(Random.GetInitialSeed()));
+			}
+		}
 	}
 }
 
@@ -1158,9 +1244,21 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 		const TArray<TSharedPtr<FJsonValue>>& Tree = Value->AsArray();
 		if (Tree.Num() >= 3)
 		{
-			const FStand Stand(Detail, FVector2D(Tree[0]->AsNumber(), Tree[1]->AsNumber()));
-			BuildTree(Tree[2]->AsString(), FVector(Tree[0]->AsNumber(), Tree[1]->AsNumber(), GroundZ), Detail);
+			const FVector2D At(Tree[0]->AsNumber(), Tree[1]->AsNumber());
+			const FString Kind = Tree[2]->AsString();
+			const FStand Stand(Detail, At);
+			const uint32 Seed = static_cast<uint32>(StreamAt(At).GetInitialSeed());
+			if (!Inputs.PlaceModel || !Inputs.PlaceModel(Kind, FVector(At, GroundZ + Stand.GetHeight()), Seed))
+			{
+				BuildTree(Kind, FVector(At, GroundZ), Detail);
+			}
 		}
+	}
+
+	// Shrubs through the bush (scrub and woodland ground cover), where there are models for them.
+	if (bTerrain && Inputs.PlaceModel && !Inputs.bCorridorOnly)
+	{
+		BuildUndergrowth(*Inputs.Ground, Inputs.TerrainBounds, Inputs.PlaceModel);
 	}
 
 	for (const TSharedPtr<FJsonObject>& Item : ReadObjects(Root, TEXT("furniture")))

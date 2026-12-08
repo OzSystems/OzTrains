@@ -43,6 +43,9 @@ desktop.ini
 
 # CC0 textures fetched by Tools/scripts/fetch_textures.py; the imported textures in Content are committed.
 /SourceArt/Textures/PolyHaven/
+/SourceArt/Models/PolyHaven/
+# Trees and plants imported from those (Tools/scripts/import_models.ps1): ~440 MB, fetched and imported by each developer
+/Content/OzTrains/Environment/Vegetation/
 
 # Cesium for Unreal keeps its ion connection, access token included, here.
 /Content/CesiumSettings/

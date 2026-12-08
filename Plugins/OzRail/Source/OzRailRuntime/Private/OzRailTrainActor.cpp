@@ -1,8 +1,10 @@
 #include "OzRailTrainActor.h"
 
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshResources.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -53,6 +55,13 @@ AOzRailTrainActor::AOzRailTrainActor()
 	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Body->SetRelativeLocation(OzRail::SimToUnreal(FVector(0.0, 0.0, RailTop + FloorAboveRail + 0.5 * BodyHeight)));
 	Body->SetRelativeScale3D(FVector(Spec.LengthMetres, BodyWidth, BodyHeight));
+
+	constexpr double FloorThickness = 0.1;
+	PlaceholderFloor = CreateDefaultSubobject<UBoxComponent>(TEXT("PlaceholderFloor"));
+	PlaceholderFloor->SetupAttachment(RootComponent);
+	PlaceholderFloor->SetRelativeLocation(OzRail::SimToUnreal(FVector(0.0, 0.0, RailTop + FloorAboveRail - 0.5 * FloorThickness)));
+	PlaceholderFloor->SetBoxExtent(OzRail::SimToUnreal(FVector(0.5 * Spec.LengthMetres, 0.5 * BodyWidth, 0.5 * FloorThickness)).GetAbs());
+	PlaceholderFloor->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 }
 
 void AOzRailTrainActor::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -330,8 +339,35 @@ void AOzRailTrainActor::ApplyModel()
 		return;
 	}
 
+	// The model has a floor of its own.
+	PlaceholderFloor->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+	// Built bounds with NaN in them (as a cooked Nanite tram came out; import_flexity2.py now
+	// turns Nanite off) get the model culled every frame, so it is never drawn. Rebuild them
+	// from its box, which stayed sound, and keep it out of distance-field lighting, whose
+	// data came out the same way.
+	FStaticMeshRenderData* RenderData = Mesh->GetRenderData();
+	if (Mesh->GetBounds().ContainsNaN() || (RenderData != nullptr && RenderData->Bounds.ContainsNaN()))
+	{
+		const FBox Box = Mesh->GetBoundingBox();
+		if (!Box.Min.ContainsNaN() && !Box.Max.ContainsNaN())
+		{
+			Mesh->SetExtendedBounds(FBoxSphereBounds(Box));
+			if (RenderData != nullptr)
+			{
+				RenderData->Bounds = FBoxSphereBounds(Box);
+			}
+		}
+		Body->bAffectDistanceFieldLighting = false;
+		UE_LOG(LogOzRail, Warning, TEXT("%s: model %s has NaN in its bounds (rebuilt from its box); re-import it with Tools/scripts/import_flexity2.py"), *GetName(), *Mesh->GetName());
+	}
+
 	Body->SetStaticMesh(Mesh);
 	Body->EmptyOverrideMaterials();
+
+	// A moving vehicle gains nothing from distance-field lighting, and the imported tram's
+	// distance field and Lumen cards come out with NaN in them (an engine error every load).
+	Body->bAffectDistanceFieldLighting = false;
 
 	// Players walk inside it. The import gives the mesh per-polygon collision,
 	// so the floor, walls and seats are solid but the doorways and aisle are not.
@@ -371,6 +407,7 @@ void AOzRailTrainActor::ApplyModel()
 		Component->SetupAttachment(Body);
 		Component->SetStaticMesh(LeafMesh);
 		Component->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
+		Component->bAffectDistanceFieldLighting = false;
 		Component->RegisterComponent();
 
 		// Which side it is on: Unreal's +Y is to the right of a vehicle facing +X.

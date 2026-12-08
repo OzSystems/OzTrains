@@ -150,6 +150,10 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "OzRail")
 	TObjectPtr<UStaticMeshComponent> Body;
 
+	/** Something to stand on in the placeholder box, which has no collision of its own (players are inside it). */
+	UPROPERTY(VisibleAnywhere, Category = "OzRail")
+	TObjectPtr<class UBoxComponent> PlaceholderFloor;
+
 	/** One per door leaf in Model, attached to Body. */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMeshComponent>> DoorLeaves;

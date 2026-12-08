@@ -44,6 +44,14 @@ namespace OzRail::Scenery
 
 		/** Where to build the ground itself; invalid for all of the heightmap. */
 		FBox2D TerrainBounds = FBox2D(ForceInit);
+
+		/**
+		 * Puts a model in place of a simple procedural tree or plant, if there is one
+		 * for Kind ("broadleaf", "pine", "shrub"): standing at Foot, in the sim frame on
+		 * the ground, with Seed to vary which model and how it is turned. Returns false
+		 * for the procedural one instead. Unset: procedural everywhere.
+		 */
+		TFunction<bool(const FString& Kind, const FVector& Foot, uint32 Seed)> PlaceModel;
 	};
 
 	/**

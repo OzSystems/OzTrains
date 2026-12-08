@@ -88,6 +88,10 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UProceduralMeshComponent> DetailScenery;
 
+	/** Trees and plants from models (Tools/scripts/import_models.ps1), one instanced component per model. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<class UHierarchicalInstancedStaticMeshComponent>> Vegetation;
+
 	TArray<FPlatform> PlatformOutlines;
 
 	/** The map streams real surroundings (a Cesium tileset). */

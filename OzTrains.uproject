@@ -31,10 +31,6 @@
 		{
 			"Name": "OnlineSubsystemSteam",
 			"Enabled": true
-		},
-		{
-			"Name": "CesiumForUnreal",
-			"Enabled": true
 		}
 	]
 }

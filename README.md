@@ -231,16 +231,15 @@ powershell -File Tools/scripts/package.ps1
 ```
 
 The first run takes a long time (it compiles every shader); later ones reuse
-that work. It includes your imported tram model and your Cesium connection if
-you have them, so such a build is for your own testing: don't pass it on.
-`-NoModel` leaves the model out.
+that work. It includes your imported tram model if you have one, so such a
+build is for your own testing: don't pass it on. `-NoModel` leaves the model
+out.
 
-Cesium for Unreal must stay a required plugin in `OzTrains.uproject`, not
-an optional one. With an engine from the Epic Games Launcher, a packaged
-Development build skips optional plugins it doesn't know were built ("Ignored
-optional reference to 'CesiumForUnreal' plugin; plugin was not built by
-target"). Cesium's code is still linked in, but its module never starts, so
-every 3D model tile is rejected and no photo tiles draw.
+Any engine plugin the game needs must be a required plugin in
+`OzTrains.uproject`, not an optional one. With an engine from the Epic Games
+Launcher, a packaged Development build skips optional plugins it doesn't know
+were built ("Ignored optional reference to ... plugin was not built by
+target"). The plugin's code is still linked in, but its module never starts.
 
 ## Trying multiplayer
 
@@ -330,10 +329,19 @@ one go.
 
 ## Not done yet
 
-- **Cesium for Unreal**: install it to the engine from Fab rather than into
-  `Plugins/`, so it stays out of the repo. The project requires it. Without
-  it, Unreal offers to disable it and open anyway, and the map then has no
-  photo tiles.
+- **The world past the scenery area**: the LiDAR terrain runs out about
+  1.5 km from the station, and past it a flat skirt carries the land and sea
+  on to the horizon. Google's photo tiles once filled that distance, but their
+  terms need Google's logo and credits on screen, so they came out
+  (`Tools/scripts/remove_photo_tiles.py`; `Docs/cesium.md` says how to bring
+  them back). A wider, coarser heightmap and more OpenStreetMap would fill it
+  properly.
+- **Trees and plants**: real CC0 models from Poly Haven, fetched and imported
+  by `Tools/scripts/fetch_models.py` and `import_models.ps1` (about 440 MB,
+  so they stay out of the repo; without them the trees are simple procedural
+  shapes). There are no palm or Norfolk Island pine models yet; the pines are
+  procedural.
+- **Sounds**: none yet.
 - **Real vehicle figures**: mass, tractive effort and braking rates for the
   Flexity 2, with sources, in `Docs/rolling-stock/flexity2.md`.
 - **Signals and route setting**: points are worked by the driver (T) for
