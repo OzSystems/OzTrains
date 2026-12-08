@@ -42,3 +42,6 @@ desktop.ini
 
 # Cesium for Unreal keeps its ion connection, access token included, here.
 /Content/CesiumSettings/
+
+# Cesium for Unreal's HTTP cache of streamed tiles: per machine, never committed.
+cesium-request-cache.sqlite*

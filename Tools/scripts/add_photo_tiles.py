@@ -68,6 +68,10 @@ try_set(tileset, "georeference", georeference)
 # Collision so players can stand on it and the game can find the ground.
 try_set(tileset, "create_physics_meshes", True)
 
+# Cesium's globe reaches far past Unreal's default world bounds; actors there must not be destroyed.
+world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+world.get_world_settings().set_editor_property("enable_world_bounds_checks", False)
+
 if not unreal.EditorLoadingAndSavingUtils.save_current_level():
     raise RuntimeError(f"Could not save {MAP}")
 unreal.log(f"Added Google Photorealistic 3D Tiles to {MAP} at {latitude}, {longitude}")
