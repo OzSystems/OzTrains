@@ -522,6 +522,7 @@ void SOzTrainsOverlay::PaintKeyGuide(FPainter& P, const FOzTrainsHUDData& Data, 
 		Entries.Add({ { TEXT("R"), TEXT("V") }, TEXT("Reverser forward / back") });
 		Entries.Add({ { TEXT("Q"), TEXT("P") }, TEXT("Doors left / right") });
 		Entries.Add({ { TEXT("T") }, TEXT("Points ahead") });
+		Entries.Add({ { TEXT("B") }, TEXT("Bell") });
 		Entries.Add({ { TEXT("E") }, TEXT("Emergency brake") });
 		Entries.Add({ { TEXT("F") }, TEXT("Stand up") });
 		Entries.Add({ { TEXT("H") }, TEXT("Hide keys") });

@@ -657,6 +657,50 @@ def fix_materials(body):
         unreal.log(f"{slot.material_slot_name}: replaced with opaque {replacement.get_name()}")
 
 
+def _texture_samples(material, expression, seen=None):
+    """Texture samples feeding an expression, following its inputs back."""
+    seen = seen if seen is not None else set()
+    if expression is None or expression.get_name() in seen:
+        return []
+    seen.add(expression.get_name())
+    found = [expression] if isinstance(expression, unreal.MaterialExpressionTextureBase) else []
+    for upstream in unreal.MaterialEditingLibrary.get_inputs_for_material_expression(material, expression):
+        found += _texture_samples(material, upstream, seen)
+    return found
+
+
+def see_through_windows(body):
+    """Opens the windows of a model whose colour textures carry the glass in their alpha.
+
+    The G:link model's windows are painted in the same texture as the body, with
+    the glass in the alpha channel. Interchange imports those materials opaque, so
+    the windows came out solid (and the driver could not see out). Each such
+    material becomes masked, its opacity mask the texture's alpha dithered over
+    time, so the glass reads as lightly tinted and see-through while the body
+    stays opaque, casts shadows and keeps its shading.
+    """
+    library = unreal.MaterialEditingLibrary
+    for slot in body.static_materials:
+        material = slot.get_editor_property("material_interface")
+        if not isinstance(material, unreal.Material):
+            continue
+        base = library.get_material_property_input_node(material, unreal.MaterialProperty.MP_BASE_COLOR)
+        samples = [t for t in _texture_samples(material, base)
+                   if t.get_editor_property("texture") and "opacity" in t.get_editor_property("texture").get_name().lower()]
+        if not samples:
+            continue
+        dither = library.create_material_expression(material, unreal.MaterialExpressionMaterialFunctionCall, -300, 600)
+        dither.set_editor_property("material_function", unreal.load_asset("/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA"))
+        if not library.connect_material_expressions(samples[0], "A", dither, "Alpha Threshold"):
+            library.connect_material_expressions(samples[0], "A", dither, "")
+        library.connect_material_property(dither, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+        material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
+        material.set_editor_property("opacity_mask_clip_value", 0.5)
+        library.recompile_material(material)
+        unreal.EditorAssetLibrary.save_loaded_asset(material)
+        unreal.log(f"{slot.material_slot_name}: windows see-through (masked from {samples[0].get_editor_property('texture').get_name()} alpha)")
+
+
 def use_body_materials(mesh):
     """Door meshes are imported without materials; give them the body's, by slot name."""
     for index, slot in enumerate(mesh.static_materials):
@@ -734,11 +778,16 @@ def import_body(source, gltf, leaves):
 
     remove_excluded_geometry(body)
     fix_materials(body)
+    see_through_windows(body)
     walkable(body)
 
     # The model asset, body only; the doors stage adds the doors.
     model = unreal.AssetToolsHelpers.get_asset_tools().create_asset(MODEL_NAME, DESTINATION, unreal.OzRailVehicleModel, unreal.DataAssetFactory())
     model.set_editor_property("body", body)
+    # The G:link's detailed cab controls, modelled in this model's frame (import_cab_controls.py).
+    controls = "/Game/OzTrains/RollingStock/GLinkCab/SM_GLinkCabControls"
+    if TRAM == "GLinkTram" and unreal.EditorAssetLibrary.does_asset_exist(controls):
+        model.set_editor_property("fittings", [unreal.load_asset(controls)])
     unreal.EditorAssetLibrary.save_directory(DESTINATION)
 
     size = body.get_bounding_box().max - body.get_bounding_box().min

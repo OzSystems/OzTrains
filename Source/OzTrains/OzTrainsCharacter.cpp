@@ -111,6 +111,14 @@ void AOzTrainsCharacter::ServerTogglePoints_Implementation()
 	}
 }
 
+void AOzTrainsCharacter::ServerRingBell_Implementation()
+{
+	if (IsDriving() && Train.IsValid())
+	{
+		Train->MulticastRingBell();
+	}
+}
+
 void AOzTrainsCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -184,6 +192,10 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 			if (PlayerController->WasInputKeyJustPressed(EKeys::T))
 			{
 				ServerTogglePoints();
+			}
+			if (PlayerController->WasInputKeyJustPressed(EKeys::B))
+			{
+				ServerRingBell();
 			}
 			SendControlsIfChanged();
 		}

@@ -2,11 +2,12 @@
 #
 #   package.ps1             Development build (logs, console on ~)
 #   package.ps1 -Shipping   Shipping build
-#   package.ps1 -NoModel    leave your imported tram model out (the tram shows as a box)
+#   package.ps1 -NoModel    leave your third-party content out (the tram shows as a
+#                           box, and there are no tram sounds)
 #
-# A build with your tram model (Content/ThirdParty, from import_flexity2.py) or your
-# Cesium connection (Content/CesiumSettings, which holds your token) is for your own
-# testing only: the model's licence forbids passing it on, and the token is yours.
+# A build with your third-party content (Content/ThirdParty: the tram model from
+# import_flexity2.ps1, the sounds from import_glink_sounds.py) is for your own
+# testing only: their licences forbid passing them on.
 #
 # The route reads Data/Processed from beside the game, as it does in the editor, so
 # that is copied in after Unreal has packaged the rest.
@@ -27,11 +28,14 @@ $uat = Join-Path $Engine "Engine\Build\BatchFiles\RunUAT.bat"
 $arguments = @("BuildCookRun", "-project=$project", "-noP4", "-platform=Win64", "-clientconfig=$config",
     "-build", "-cook", "-stage", "-pak", "-archive", "-archivedirectory=$Out", "-utf8output", "-unattended")
 
-# The tram model is loaded by name from config, so it is cooked only if asked for.
-$model = Join-Path $root "Content\ThirdParty\Flexity2"
-if (-not $NoModel -and (Test-Path $model)) {
-    $arguments += "-cookdir=$model"
-    Write-Host "Including your tram model from $model (keep this build to yourself)."
+# Third-party content is loaded by name, so it is cooked only if asked for.
+$thirdParty = Join-Path $root "Content\ThirdParty"
+if (-not $NoModel -and (Test-Path $thirdParty)) {
+    $folders = Get-ChildItem $thirdParty -Directory | ForEach-Object { $_.FullName }
+    if ($folders) {
+        $arguments += "-cookdir=" + ($folders -join "+")
+        Write-Host "Including your third-party content: $((Get-ChildItem $thirdParty -Directory).Name -join ', ') (keep this build to yourself)."
+    }
 }
 
 & $uat @arguments

@@ -32,6 +32,10 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 	virtual void Tick(float DeltaSeconds) override;
 
+	/** Rings the warning bell for everyone (called on the host). */
+	UFUNCTION(NetMulticast, Unreliable)
+	void MulticastRingBell();
+
 	/** Where the vehicle is put on the track, on the host. Set before BeginPlay. */
 	UPROPERTY(EditAnywhere, Category = "OzRail")
 	int32 StartEdge = 0;
@@ -149,6 +153,10 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "OzRail")
 	TObjectPtr<UStaticMeshComponent> Body;
+
+	/** Its sounds: drive, squeal, clacks, doors, bell. */
+	UPROPERTY(VisibleAnywhere, Category = "OzRail")
+	TObjectPtr<class UOzRailTrainSounds> Sounds;
 
 	/** Something to stand on in the placeholder box, which has no collision of its own (players are inside it). */
 	UPROPERTY(VisibleAnywhere, Category = "OzRail")

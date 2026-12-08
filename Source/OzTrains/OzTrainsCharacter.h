@@ -76,6 +76,10 @@ private:
 	UFUNCTION(Server, Reliable)
 	void ServerTogglePoints();
 
+	/** The driver rings the bell. */
+	UFUNCTION(Server, Unreliable)
+	void ServerRingBell();
+
 	UFUNCTION(Server, Reliable)
 	void ServerRequestControls(const FOzRailControlRequest& Request);
 

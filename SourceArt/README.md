@@ -28,11 +28,10 @@ give the model, its textures, or screenshots of it to AI tools.
 1. Buy and download it from CGTrader, and extract the zip, and the
    `glink_textures.zip` inside it, into `SourceArt/ThirdParty/GLinkTram/`.
 2. Convert `glink_tram.blend` to glTF, keeping the door animation, into
-   `SourceArt/ThirdParty/GLinkTram/gltf/`. In Blender: File > Export >
-   glTF 2.0, format "glTF Separate", Animation on. Or headless:
+   `SourceArt/ThirdParty/GLinkTram/gltf/`:
 
    ```
-   blender --background --disable-autoexec SourceArt/ThirdParty/GLinkTram/glink_tram.blend --python-expr "import bpy; bpy.ops.export_scene.gltf(filepath='SourceArt/ThirdParty/GLinkTram/gltf/glink_tram.gltf', export_format='GLTF_SEPARATE', export_animations=True)"
+   blender --background --disable-autoexec SourceArt/ThirdParty/GLinkTram/glink_tram.blend --python Tools/scripts/blender/export_glink_tram.py
    ```
 
 3. Close the editor, then from the project folder run:
@@ -43,10 +42,23 @@ give the model, its textures, or screenshots of it to AI tools.
 
    It creates `/Game/ThirdParty/GLinkTram/DA_GLinkTram`, which
    `Config/DefaultGame.ini` points the tram at: the body with walkable
-   collision, and the passenger doors, which open along the paths in the
-   model's own door animation.
+   collision and see-through windows (the glass is in the colour textures'
+   alpha), and the passenger doors, which open along the paths in the model's
+   own door animation.
+4. The detailed cab controls on its desk are ours (in the repo):
+   `Tools/scripts/blender/make_cab_controls.py` builds them in the model's own
+   frame, on its desk's surfaces, and `Tools/scripts/import_cab_controls.py`
+   imports them and fits them to the tram.
 
-The model comes with no sounds.
+### G:link sounds
+
+From the Transport Fever 3 G:link mod (mod.io, mod 6144270): drive, slow-speed
+whine, wheel squeal, rail clacks, the bell, and the doors. They are the mod
+author's, with no licence given: for each developer's own testing only, and not
+to be shipped without the author's permission. With the mod installed through
+Transport Fever 3, close the editor and run `Tools/scripts/import_glink_sounds.py`
+(it copies them to `SourceArt/ThirdParty/GLinkSounds/` and imports them to
+`Content/ThirdParty/GLinkSounds/`). Without them the tram is silent.
 
 ### Flexity 2 tram (the earlier placeholder)
 

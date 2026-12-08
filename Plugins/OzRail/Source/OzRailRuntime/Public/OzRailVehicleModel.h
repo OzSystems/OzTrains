@@ -71,4 +71,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
 	TArray<FOzRailDoorLeafModel> DoorLeaves;
+
+	/**
+	 * Extra parts fixed to the body, modelled in the body's own space (so they need
+	 * no placing): the G:link's detailed cab controls, say. Drawn, not walked into.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
+	TArray<TSoftObjectPtr<UStaticMesh>> Fittings;
 };

@@ -11,6 +11,7 @@
 #include "Net/UnrealNetwork.h"
 #include "OzRailCoordinates.h"
 #include "OzRailLog.h"
+#include "OzRailTrainSounds.h"
 #include "OzRailWorldSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -57,6 +58,8 @@ AOzRailTrainActor::AOzRailTrainActor()
 	Body->SetRelativeScale3D(FVector(Spec.LengthMetres, BodyWidth, BodyHeight));
 
 	constexpr double FloorThickness = 0.1;
+	Sounds = CreateDefaultSubobject<UOzRailTrainSounds>(TEXT("Sounds"));
+
 	PlaceholderFloor = CreateDefaultSubobject<UBoxComponent>(TEXT("PlaceholderFloor"));
 	PlaceholderFloor->SetupAttachment(RootComponent);
 	PlaceholderFloor->SetRelativeLocation(OzRail::SimToUnreal(FVector(0.0, 0.0, RailTop + FloorAboveRail - 0.5 * FloorThickness)));
@@ -393,6 +396,20 @@ void AOzRailTrainActor::ApplyModel()
 	Body->SetRelativeScale3D(FVector(Scale));
 	Body->SetRelativeLocation(FVector(-Centre.X, -Centre.Y, RailTop * 100.0 - Bottom));
 
+	// Fittings are modelled in the body's space too: attached with no offset of their own.
+	for (const TSoftObjectPtr<UStaticMesh>& Fitting : LoadedModel->Fittings)
+	{
+		if (UStaticMesh* FittingMesh = Fitting.LoadSynchronous())
+		{
+			UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+			Component->SetupAttachment(Body);
+			Component->SetStaticMesh(FittingMesh);
+			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Component->bAffectDistanceFieldLighting = false;
+			Component->RegisterComponent();
+		}
+	}
+
 	// Door leaves are modelled in place in the body's space, so they hang off
 	// the body with no offset of their own until they open.
 	for (const FOzRailDoorLeafModel& Leaf : LoadedModel->DoorLeaves)
@@ -474,6 +491,14 @@ void AOzRailTrainActor::ToggleCabDoor(int32 Door)
 FTransform AOzRailTrainActor::GetSeatEyeTransform(int32 Seat) const
 {
 	return FTransform(FRotator::ZeroRotator, OzRail::SimToUnreal(DriverEyeMetres + FVector(0.0, 0.0, RailTop)));
+}
+
+void AOzRailTrainActor::MulticastRingBell_Implementation()
+{
+	if (Sounds != nullptr)
+	{
+		Sounds->RingBell();
+	}
 }
 
 FVector AOzRailTrainActor::GetBoardingLocation() const

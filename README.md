@@ -341,7 +341,11 @@ one go.
   so they stay out of the repo; without them the trees are simple procedural
   shapes). There are no palm or Norfolk Island pine models yet; the pines are
   procedural.
-- **Sounds**: none yet.
+- **Sounds we can ship**: the tram's sounds (`UOzRailTrainSounds`: drive,
+  whine, squeal, clacks, doors, the bell on B) come from a Transport Fever 3
+  mod and are for local testing only until its author agrees, or until we
+  have recordings of our own. No ambient sounds yet (traffic, crossings,
+  station announcements).
 - **Real vehicle figures**: mass, tractive effort and braking rates for the
   Flexity 2, with sources, in `Docs/rolling-stock/flexity2.md`.
 - **Signals and route setting**: points are worked by the driver (T) for
