@@ -5,6 +5,7 @@
 #include "OzRailRouteTrack.generated.h"
 
 class FJsonObject;
+class FOzHeightmap;
 class UMaterialInterface;
 class UProceduralMeshComponent;
 
@@ -100,10 +101,17 @@ private:
 	/** The area scenery.json covers, where photo tiles are cut away. Invalid if it gives none. */
 	FBox2D SceneryBounds = FBox2D(ForceInit);
 
+	/** The real ground (heightmap.json), levelled under the track; null if the route has none. */
+	TSharedPtr<FOzHeightmap> Ground;
+
+	/** Height of the ground at (X, Y) in the sim frame, on the terrain mesh's triangles; 0 with no heightmap. */
+	double GroundHeight(double X, double Y) const;
+
 	/**
-	 * Raises or lowers the map's Cesium georeference until the tiles' road
-	 * surface beside the track sits at rail top, by tracing down onto the tiles
-	 * as they stream in. Reflection only, so the plugin is not a dependency.
+	 * Raises or lowers the map's Cesium georeference until the tiles' ground
+	 * meets ours (the LiDAR terrain, or rail top beside the track), by tracing
+	 * down onto the tiles as they stream in. Reflection only, so the plugin is
+	 * not a dependency.
 	 */
 	void AlignPhotoTiles();
 

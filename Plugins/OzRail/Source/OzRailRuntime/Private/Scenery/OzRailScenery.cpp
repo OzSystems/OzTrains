@@ -3,6 +3,7 @@
 #include "Dom/JsonObject.h"
 #include "Math/RandomStream.h"
 #include "Scenery/OzMeshBuilder.h"
+#include "Scenery/OzHeightmap.h"
 #include "Scenery/OzRailBuildings.h"
 #include "Track/RailGraph.h"
 
@@ -12,6 +13,7 @@ namespace
 {
 	using FMB = FOzMeshBuilder;
 	using FSurface = FOzMeshBuilder::FScopedSurface;
+	using FStand = FOzMeshBuilder::FScopedStand;
 
 	// Heights in the sim frame, metres. Roads sit at the track's rail top, so
 	// street track shows only its railheads; each layer of paint a few
@@ -26,6 +28,16 @@ namespace
 	constexpr double KerbZ = GroundZ + 0.15;
 	constexpr double PlatformZ = AOzRailTrackActor::PlatformTopMetres;
 	constexpr double RailTopZ = AOzRailTrackActor::RailTopMetres;
+
+	/**
+	 * How far roads, paths and their paint lie clear of the terrain mesh: their
+	 * strips cannot follow every fold of it. None on the track bed (within
+	 * OverlayLiftFrom of a track), where they meet the slab exactly; all of it
+	 * from OverlayLiftTo out.
+	 */
+	constexpr double OverlayLift = 0.06;
+	constexpr double OverlayLiftFrom = 2.5;
+	constexpr double OverlayLiftTo = 5.0;
 
 	/** Contact wire height above rail top, and pole spacing. */
 	constexpr double WireHeight = 5.8;
@@ -131,6 +143,9 @@ namespace
 		double Length = 0.0;
 		double Width = 0.0;
 
+		/** Height of the track beside it. */
+		double BaseZ = 0.0;
+
 		FVector2D Across() const { return Rotate90(Along); }
 		FVector2D At(double S, double T) const { return Centre + Along * S + Across() * T; }
 		FVector At(double S, double T, double Z) const { return FVector(At(S, T), Z); }
@@ -158,6 +173,8 @@ namespace
 			const FVector2D Across = Rotate90(Along);
 			double MinS = TNumericLimits<double>::Max(), MaxS = TNumericLimits<double>::Lowest();
 			double MinT = MinS, MaxT = MaxS;
+			double SumZ = 0.0;
+			int32 Merged = 0;
 			for (int32 Other = First; Other < Platforms.Num(); ++Other)
 			{
 				const FOzRailPlatform& P = Platforms[Other];
@@ -168,6 +185,8 @@ namespace
 					continue;
 				}
 				Used[Other] = true;
+				SumZ += P.BaseZ;
+				++Merged;
 				const FVector2D PAlong = P.Along.GetSafeNormal();
 				const FVector2D PAcross = Rotate90(PAlong);
 				for (const double SS : { -0.5, 0.5 })
@@ -187,6 +206,7 @@ namespace
 			Deck.Centre = Seed.Centre + Along * (0.5 * (MinS + MaxS)) + Across * (0.5 * (MinT + MaxT));
 			Deck.Length = MaxS - MinS;
 			Deck.Width = MaxT - MinT;
+			Deck.BaseZ = SumZ / FMath::Max(1, Merged);
 		}
 		return Decks;
 	}
@@ -534,7 +554,7 @@ namespace
 	{
 		for (const TSharedPtr<FJsonObject>& Road : ReadObjects(Root, TEXT("roads")))
 		{
-			const TArray<FVector2D> Line = ReadLine(Road, TEXT("points"));
+			const TArray<FVector2D> Line = FMB::Densify(ReadLine(Road, TEXT("points")), 4.0);
 			const FString Kind = Road->GetStringField(TEXT("kind"));
 			const double Width = Road->GetNumberField(TEXT("width"));
 			const int32 Lanes = static_cast<int32>(Road->GetNumberField(TEXT("lanes")));
@@ -564,7 +584,8 @@ namespace
 					{
 						const FVector2D Foot = Piece[0] + Left * (Side * (0.5 * Width + 1.0));
 						const FVector2D Over = Foot - Left * (Side * 2.2);
-						Solid.Cylinder(FVector(Foot, GroundZ), 9.0, 0.11, 0.07, 8, Galvanised);
+						const FStand Stand(Solid, Foot);
+						Solid.Cylinder(FVector(Foot, GroundZ - 0.1), 9.1, 0.11, 0.07, 8, Galvanised);
 						Solid.Beam(FVector(Foot, GroundZ + 8.8), FVector(Over, GroundZ + 9.3), 0.07, 0.07, Galvanised);
 						Solid.Box(FVector(Over, GroundZ + 9.25), FVector(Left * -Side, 0.0), FVector(0.7, 0.3, 0.14), FMB::Colour(120, 124, 126));
 					}
@@ -597,7 +618,7 @@ namespace
 
 		for (const TSharedPtr<FJsonObject>& Path : ReadObjects(Root, TEXT("paths")))
 		{
-			const TArray<FVector2D> Line = ReadLine(Path, TEXT("points"));
+			const TArray<FVector2D> Line = FMB::Densify(ReadLine(Path, TEXT("points")), 4.0);
 			const FString Kind = Path->GetStringField(TEXT("kind"));
 			const double Width = Path->GetNumberField(TEXT("width"));
 			if (Kind == TEXT("crossing"))
@@ -609,7 +630,7 @@ namespace
 			else if (Kind == TEXT("sidewalk"))
 			{
 				const FSurface Surface(Solid, EOzSurface::Concrete);
-				Solid.RaisedRibbon(Line, Width, GroundZ, KerbZ, Concrete, KerbColour);
+				Solid.RaisedRibbon(Line, Width, GroundZ - 0.1, KerbZ, Concrete, KerbColour);
 			}
 			else
 			{
@@ -669,6 +690,7 @@ namespace
 			}
 			const TArray<FVector2D> Outline = ReadLine(Shelter, TEXT("outline"));
 			const TArray<int32> Triangles = ReadInts(Shelter, TEXT("triangles"));
+			const FStand Stand(Solid, Outline);
 			const FSurface Metal(Solid, EOzSurface::Metal);
 			Solid.Prism(Outline, Triangles, GroundZ + 2.55, GroundZ + 2.7, LightSteel, FMB::Colour(205, 205, 210));
 			const int32 Step = FMath::Max(1, Outline.Num() / 4);
@@ -683,7 +705,7 @@ namespace
 	{
 		for (const TSharedPtr<FJsonObject>& Barrier : ReadObjects(Root, TEXT("barriers")))
 		{
-			const TArray<FVector2D> Line = ReadLine(Barrier, TEXT("points"));
+			const TArray<FVector2D> Line = FMB::Densify(ReadLine(Barrier, TEXT("points")), 4.0);
 			const FString Kind = Barrier->GetStringField(TEXT("kind"));
 			if (Kind == TEXT("wall"))
 			{
@@ -846,6 +868,43 @@ namespace
 	 * and through junctions, with each rail's polished head and the dark
 	 * flangeway groove on its inside.
 	 */
+	/** Height of a track at the point of it nearest (X, Y). */
+	double HeightAlong(TConstArrayView<FVector> Line, double X, double Y)
+	{
+		const FVector2D At(X, Y);
+		double Best = TNumericLimits<double>::Max();
+		double Z = Line.IsEmpty() ? 0.0 : Line[0].Z;
+		for (int32 Index = 1; Index < Line.Num(); ++Index)
+		{
+			const FVector2D A(Line[Index - 1]);
+			const FVector2D AB = FVector2D(Line[Index]) - A;
+			const double LengthSquared = AB.SizeSquared();
+			const double T = LengthSquared > 0.0 ? FMath::Clamp((At - A).Dot(AB) / LengthSquared, 0.0, 1.0) : 0.0;
+			const double Distance = FVector2D::DistSquared(At, A + AB * T);
+			if (Distance < Best)
+			{
+				Best = Distance;
+				Z = FMath::Lerp(Line[Index - 1].Z, Line[Index].Z, T);
+			}
+		}
+		return Z;
+	}
+
+	/**
+	 * While alive, builds at a track's own heights (what the sim runs on) rather
+	 * than the ground's, which under two tracks side by side is the lower one's.
+	 */
+	struct FAlongTrack
+	{
+		FAlongTrack(FMB& InBuilder, TConstArrayView<FVector> Line) : Builder(InBuilder), Previous(InBuilder.Drape)
+		{
+			Builder.Drape = [Copy = TArray<FVector>(Line)](double X, double Y) { return HeightAlong(Copy, X, Y); };
+		}
+		~FAlongTrack() { Builder.Drape = MoveTemp(Previous); }
+		FMB& Builder;
+		TFunction<double(double, double)> Previous;
+	};
+
 	void BuildTrackForm(const FInputs& Inputs, FMB& Detail)
 	{
 		constexpr double HalfGauge = 0.5 * 1.435;
@@ -860,6 +919,7 @@ namespace
 			{
 				Flat.Add(FVector2D(Point));
 			}
+			const FAlongTrack Along(Detail, Line);
 			{
 				const FSurface Surface(Detail, EOzSurface::TrackSlab);
 				Detail.Ribbon(Flat, 0.0, 2.9, RailTopZ - 0.002, Slab);
@@ -882,6 +942,7 @@ namespace
 		for (const TArray<FVector>& Line : Inputs.VisualTracks)
 		{
 			const TArray<FVector2D> Flat = SlabAlong(Line);
+			const FAlongTrack Along(Detail, Line);
 			for (const double Side : { -0.5 * 1.435, 0.5 * 1.435 })
 			{
 				TArray<FVector2D> LeftEdge, RightEdge;
@@ -930,8 +991,82 @@ namespace
 	}
 }
 
+namespace
+{
+	/**
+	 * The ground itself, from the heightmap: a grid of smoothly shaded quads,
+	 * each in the surface its ground cover calls for (lawn, bush, sand, paving,
+	 * water). Built at ground level on flat ground; the drape raises it.
+	 */
+	void BuildTerrain(const FOzHeightmap& Ground, const FBox2D& Bounds, FMB& Solid)
+	{
+		constexpr int32 Step = TerrainStep;
+		const double Size = Ground.GetSpacing() * Step;
+		const FVector2D Origin = Ground.GetOrigin();
+		const int32 Columns = (Ground.GetWidth() - 1) / Step;
+		const int32 Rows = (Ground.GetHeight() - 1) / Step;
+
+		struct FLook { EOzSurface Surface; FColor Colour; };
+		const FLook Looks[] =
+		{
+			{ EOzSurface::Grass, FMB::Colour(86, 110, 56) },   // Ground: yards and verges
+			{ EOzSurface::Grass, FMB::Colour(78, 112, 52) },   // Grass
+			{ EOzSurface::Sand, FMB::Colour(228, 210, 168) },  // Sand
+			{ EOzSurface::Grass, FMB::Colour(56, 86, 46) },    // Wood
+			{ EOzSurface::RoughConcrete, FMB::Colour(150, 148, 142) }, // Paved
+			{ EOzSurface::Plain, FMB::Colour(30, 86, 116) },   // Water
+		};
+
+		TArray<FVector> Normals;
+		Normals.SetNum((Columns + 1) * (Rows + 1));
+		for (int32 Row = 0; Row <= Rows; ++Row)
+		{
+			for (int32 Column = 0; Column <= Columns; ++Column)
+			{
+				const double X = Origin.X + Column * Size;
+				const double Y = Origin.Y + Row * Size;
+				const double DX = (Ground.OnGrid(X + Size, Y, Step) - Ground.OnGrid(X - Size, Y, Step)) / (2.0 * Size);
+				const double DY = (Ground.OnGrid(X, Y + Size, Step) - Ground.OnGrid(X, Y - Size, Step)) / (2.0 * Size);
+				Normals[Row * (Columns + 1) + Column] = FVector(-DX, -DY, 1.0).GetSafeNormal();
+			}
+		}
+		for (int32 Row = 0; Row < Rows; ++Row)
+		{
+			for (int32 Column = 0; Column < Columns; ++Column)
+			{
+				const double X0 = Origin.X + Column * Size;
+				const double Y0 = Origin.Y + Row * Size;
+				if (Bounds.bIsValid && !Bounds.IsInside(FVector2D(X0 + 0.5 * Size, Y0 + 0.5 * Size)))
+				{
+					continue;
+				}
+				const uint8 Cover = static_cast<uint8>(Ground.CoverAt(X0 + 0.5 * Size, Y0 + 0.5 * Size));
+				const FLook& Look = Looks[FMath::Min<int32>(Cover, UE_ARRAY_COUNT(Looks) - 1)];
+				const FSurface Scope(Solid, Look.Surface);
+				const auto N = [&](int32 DC, int32 DR) { return Normals[(Row + DR) * (Columns + 1) + Column + DC]; };
+				Solid.QuadSmooth(FVector(X0, Y0, GroundZ), FVector(X0 + Size, Y0, GroundZ), FVector(X0 + Size, Y0 + Size, GroundZ), FVector(X0, Y0 + Size, GroundZ),
+					N(0, 0), N(1, 0), N(1, 1), N(0, 1), Look.Colour);
+			}
+		}
+	}
+}
+
 void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 {
+	// On real ground, everything is built as if on flat ground and draped onto it.
+	const bool bTerrain = Inputs.Ground != nullptr && Inputs.Ground->IsValid();
+	TFunction<double(double, double)> OnGround, OnRoad;
+	if (bTerrain)
+	{
+		const FOzHeightmap* Ground = Inputs.Ground;
+		OnGround = [Ground](double X, double Y) { return Ground->OnGrid(X, Y, TerrainStep); };
+		OnRoad = [Ground](double X, double Y)
+		{
+			return Ground->OnGrid(X, Y, TerrainStep) + OverlayLift * FMath::SmoothStep(OverlayLiftFrom, OverlayLiftTo, Ground->LineDistanceAt(X, Y));
+		};
+		Solid.Drape = Detail.Drape = OnGround;
+	}
+
 	const TArray<FDeck> Decks = MergeDecks(Inputs.Platforms);
 
 	// The station's shelter outline in scenery.json runs past the deck at the end with the ramp.
@@ -965,6 +1100,8 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 			RampEnd = PastEnd >= PastStart ? 1.0 : -1.0;
 			RampLength = FMath::Clamp(FMath::Max(PastEnd, PastStart), 4.0, 8.0);
 		}
+		const FStand SolidStand(Solid, Deck.BaseZ);
+		const FStand DetailStand(Detail, Deck.BaseZ);
 		BuildStation(Deck, RampEnd, RampLength, Solid, Detail);
 	}
 
@@ -980,10 +1117,25 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 	{
 		return;
 	}
+	if (bTerrain && !Inputs.bCorridorOnly)
+	{
+		BuildTerrain(*Inputs.Ground, Inputs.TerrainBounds, Solid);
+	}
 	if (!Inputs.bCorridorOnly)
 	{
-		BuildAreas(Root, Detail);
+		if (!bTerrain)
+		{
+			BuildAreas(Root, Detail); // the terrain carries the ground cover itself
+		}
+		if (bTerrain)
+		{
+			Solid.Drape = Detail.Drape = OnRoad;
+		}
 		BuildRoads(Root, Solid, Detail);
+		if (bTerrain)
+		{
+			Solid.Drape = Detail.Drape = OnGround;
+		}
 		// Streets, for finding the walls that face one (shopfronts, awnings).
 		TArray<FRoadLine> Streets;
 		for (const TSharedPtr<FJsonObject>& Road : ReadObjects(Root, TEXT("roads")))
@@ -1006,6 +1158,7 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 		const TArray<TSharedPtr<FJsonValue>>& Tree = Value->AsArray();
 		if (Tree.Num() >= 3)
 		{
+			const FStand Stand(Detail, FVector2D(Tree[0]->AsNumber(), Tree[1]->AsNumber()));
 			BuildTree(Tree[2]->AsString(), FVector(Tree[0]->AsNumber(), Tree[1]->AsNumber(), GroundZ), Detail);
 		}
 	}
@@ -1037,6 +1190,9 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 			const double Angle = StreamAt(Point).FRandRange(0.0, UE_TWO_PI);
 			Facing = FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
 		}
+		const double StandZ = Deck != nullptr ? Deck->BaseZ : (Solid.Drape ? Solid.Drape(Point.X, Point.Y) : 0.0);
+		const FStand SolidStand(Solid, StandZ);
+		const FStand DetailStand(Detail, StandZ);
 		BuildFurniture(Item->GetStringField(TEXT("kind")), FVector(Point, Z), Facing, Solid, Detail);
 	}
 }

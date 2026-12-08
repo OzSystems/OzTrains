@@ -18,7 +18,10 @@ add an override file in `Tools/pipeline` and regenerate.
 
 ## Coordinates
 
-Processed data uses GDA2020 / MGA zone 56 (EPSG:7856), in metres. The Gold
-Coast, Brisbane and Sydney all fall inside zone 56, so one projection covers
-every route we are likely to build. Each route records its own origin, and the
-sim works in metres relative to that origin.
+Each route's processed data is in metres on the local east-north-up plane at
+its origin (`Tools/pipeline/common/enu.py`): x east, y north, z up, with the
+origin at the route's main station. That is the frame a Cesium georeference
+at the same point sets up, so photo tiles line up with the track. Heights are
+metres above the ground at the origin; `heightmap.json` records that ground's
+height above sea level (AHD). `route.json` also gives the origin in GDA2020 /
+MGA zone 56, the projection the raw survey data comes in.

@@ -10,6 +10,7 @@
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
+#include "Scenery/OzHeightmap.h"
 #include "Scenery/OzMeshBuilder.h"
 #include "Scenery/OzRailScenery.h"
 #include "UObject/ConstructorHelpers.h"
@@ -117,7 +118,7 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 
 	if (++AlignAttempts > MaxAttempts)
 	{
-		UE_LOG(LogOzRail, Warning, TEXT("%s: photo tiles never loaded around the station; ground not lined up (is Cesium ion connected?)"), *GetName());
+		UE_LOG(LogOzRail, Warning, TEXT("%s: not enough photo tiles loaded around our area to line them up; left at the map's georeference height (is Cesium ion connected?)"), *GetName());
 		GetWorldTimerManager().ClearTimer(AlignTimer);
 		return;
 	}
@@ -153,21 +154,28 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 		}
 	}
 
-	// Where to measure the tiles' ground. With our scenery cut into them: just outside the cut,
-	// so their ground meets ours there. Otherwise: under the track near the station.
-	TArray<FVector2D> Samples;
+	// Where to measure the tiles' ground, and the height ours has there. With our scenery cut
+	// into them: a little past its edge, where the tiles are whole and loaded (the heightmap
+	// stops at the edge and holds its edge heights out there), so their ground meets ours.
+	// Otherwise: beside the track near the station.
+	const double OurGroundAboveTrack = RailTopMetres - 0.01;
+	TArray<FVector> Samples;
 	if (!bCorridorOnly && SceneryBounds.bIsValid)
 	{
-		const FBox2D Ring = SceneryBounds.ExpandBy(30.0);
+		const FBox2D Ring = SceneryBounds.ExpandBy(10.0);
+		const auto Add = [this, &Samples, OurGroundAboveTrack](double X, double Y)
+		{
+			Samples.Add(FVector(X, Y, GroundHeight(X, Y) + OurGroundAboveTrack));
+		};
 		for (double X = Ring.Min.X; X <= Ring.Max.X; X += 40.0)
 		{
-			Samples.Add(FVector2D(X, Ring.Min.Y));
-			Samples.Add(FVector2D(X, Ring.Max.Y));
+			Add(X, Ring.Min.Y);
+			Add(X, Ring.Max.Y);
 		}
 		for (double Y = Ring.Min.Y; Y <= Ring.Max.Y; Y += 40.0)
 		{
-			Samples.Add(FVector2D(Ring.Min.X, Y));
-			Samples.Add(FVector2D(Ring.Max.X, Y));
+			Add(Ring.Min.X, Y);
+			Add(Ring.Max.X, Y);
 		}
 	}
 	else
@@ -179,38 +187,43 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 			{
 				if (FVector2D(Line[Index]).Size() <= NearStationMetres)
 				{
-					Samples.Add(FVector2D(Line[Index]));
+					Samples.Add(Line[Index] + FVector(0.0, 0.0, OurGroundAboveTrack));
 				}
 			}
 		}
 	}
 
-	TArray<double> Heights;
+	// How far the tiles' ground is above ours at each sample.
+	TArray<double> Offsets;
 	FCollisionQueryParams Params(TEXT("OzAlignPhotoTiles"), true);
 	{
-		for (const FVector2D& At : Samples)
+		for (const FVector& At : Samples)
 		{
-			const FVector Top = OzRail::SimToUnreal(FVector(At, 300.0));
-			const FVector Bottom = OzRail::SimToUnreal(FVector(At, -300.0));
+			const FVector Top = OzRail::SimToUnreal(FVector(FVector2D(At), 300.0));
+			const FVector Bottom = OzRail::SimToUnreal(FVector(FVector2D(At), -300.0));
 			TArray<FHitResult> Hits;
 			GetWorld()->LineTraceMultiByChannel(Hits, Top, Bottom, ECC_Visibility, Params);
 			for (const FHitResult& Hit : Hits)
 			{
 				if (IsClassNamed(Hit.GetActor(), TEXT("Cesium3DTileset")))
 				{
-					Heights.Add(OzRail::UnrealToSim(Hit.ImpactPoint).Z);
+					Offsets.Add(OzRail::UnrealToSim(Hit.ImpactPoint).Z - At.Z);
 					break;
 				}
 			}
 		}
 	}
-	if (Heights.Num() < 5)
+	// Tiles out of view stay coarse (metres out) or are not loaded at all, so trust a reading
+	// only once much of the ring has answered. (Over the sea many traces miss anyway: around
+	// half is the most to expect.)
+	if (Offsets.Num() < FMath::Max(5, Samples.Num() * 2 / 5))
 	{
-		return; // Still streaming in.
+		return;
 	}
-	Heights.Sort();
-	const double Surface = Heights[Heights.Num() / 2];
-	const double Shift = Surface - (RailTopMetres - 0.01);
+	Offsets.Sort();
+	const double Shift = Offsets[Offsets.Num() / 2];
+	UE_LOG(LogOzRail, Verbose, TEXT("%s: tiles probe: %d of %d samples, median %.2f m, quartiles %.2f to %.2f"), *GetName(),
+		Offsets.Num(), Samples.Num(), Shift, Offsets[Offsets.Num() / 4], Offsets[Offsets.Num() * 3 / 4]);
 
 	const FDoubleProperty* HeightProperty = FindFProperty<FDoubleProperty>(Georeference->GetClass(), TEXT("OriginHeight"));
 	UFunction* SetHeight = Georeference->FindFunction(TEXT("SetOriginHeight"));
@@ -233,17 +246,17 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 	{
 		if (++AlignSteady >= SteadyChecks)
 		{
-			UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles lined up: georeference origin height %.2f m (%d samples)"), *GetName(), Height, Heights.Num());
+			UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles lined up: georeference origin height %.2f m (%d samples)"), *GetName(), Height, Offsets.Num());
 			GetWorldTimerManager().ClearTimer(AlignTimer);
 		}
 		return;
 	}
 	AlignSteady = 0;
 
-	// The tiles' road is Shift metres above rail top: put the origin that much higher.
+	// The tiles' ground is Shift metres above ours: put the origin that much higher.
 	struct { double NewValue; } Args{ Height + Shift };
 	Georeference->ProcessEvent(SetHeight, &Args);
-	UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles' road was %.2f m off rail top; georeference origin height %.2f -> %.2f m"),
+	UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles' ground was %.2f m off ours; georeference origin height %.2f -> %.2f m"),
 		*GetName(), Shift, Height, Height + Shift);
 }
 
@@ -393,8 +406,37 @@ void AOzRailRouteTrack::FPlatform::FitBox(FVector2D& OutCentre, FVector2D& OutAl
 	OutWidth = MaxAcross - MinAcross;
 }
 
+double AOzRailRouteTrack::GroundHeight(double X, double Y) const
+{
+	return Ground.IsValid() ? Ground->OnGrid(X, Y, OzRail::Scenery::TerrainStep) : 0.0;
+}
+
 void AOzRailRouteTrack::AddScenery()
 {
+	// The real ground, levelled under the track (rails, slab and the road they are set in
+	// share the track's own smoothed heights). Wide enough that every terrain triangle a
+	// rail crosses is levelled, so draped rails sit at exactly the track's height.
+	Ground = MakeShared<FOzHeightmap>();
+	if (Ground->Load(FPaths::Combine(FPaths::ProjectDir(), TEXT("Data"), TEXT("Processed"), Route)))
+	{
+		TArray<TArray<FVector>> Lines = VisualTracks;
+		if (const FRailGraph* Graph = GetGraph(); Graph != nullptr && FirstEdge != INDEX_NONE)
+		{
+			for (FRailEdgeId EdgeId = FirstEdge; EdgeId < EndEdge; ++EdgeId)
+			{
+				Lines.Add(Graph->GetEdge(EdgeId).Centreline);
+			}
+		}
+		const double Cell = Ground->GetSpacing() * OzRail::Scenery::TerrainStep;
+		Ground->Flatten(Lines, 1.5 * Cell + 1.0, 16.0);
+		UE_LOG(LogOzRail, Log, TEXT("%s: terrain %d x %d at %.1f m, levelled under %d lines of track"), *GetName(),
+			Ground->GetWidth(), Ground->GetHeight(), Ground->GetSpacing(), Lines.Num());
+	}
+	else
+	{
+		Ground.Reset();
+	}
+
 	for (const FPlatform& Platform : PlatformOutlines)
 	{
 		if (Platform.Outline.Num() >= 3)
@@ -408,6 +450,7 @@ void AOzRailRouteTrack::AddScenery()
 			Info.Number = Platform.Number;
 			Info.Stop = Platform.Stop;
 			Info.bHasStop = Platform.bHasStop;
+			Info.BaseZ = GroundHeight(Info.Centre.X, Info.Centre.Y);
 			AddPlatform(Info);
 		}
 	}
@@ -435,12 +478,14 @@ void AOzRailRouteTrack::AddScenery()
 	}
 	bCorridorOnly = bPhotoTiles && !SceneryBounds.bIsValid;
 
-	// Road level, just under rail top, so street track shows only its railheads.
-	if (bGroundPlane && bPhotoTiles && SceneryBounds.bIsValid)
+	// Road level, just under rail top, so street track shows only its railheads. With a
+	// heightmap the scenery builds the real ground instead.
+	const bool bFlatGround = bGroundPlane && !(Ground.IsValid() && bScenery);
+	if (bFlatGround && bPhotoTiles && SceneryBounds.bIsValid)
 	{
 		SetGround(SceneryBounds.GetCenter(), SceneryBounds.GetSize(), RailTopMetres - 0.01);
 	}
-	else if (bGroundPlane && !bPhotoTiles && TrackBounds.bIsValid)
+	else if (bFlatGround && !bPhotoTiles && TrackBounds.bIsValid)
 	{
 		const FVector2D Margin(300.0, 300.0);
 		SetGround(TrackBounds.GetCenter(), TrackBounds.GetSize() + 2.0 * Margin, RailTopMetres - 0.01);
@@ -465,6 +510,9 @@ void AOzRailRouteTrack::BuildScenery()
 	Inputs.VisualTracks = VisualTracks;
 	Inputs.BufferStops = BufferStopNodes;
 	Inputs.bCorridorOnly = bCorridorOnly;
+	Inputs.Ground = Ground.Get();
+	// Under photo tiles, the ground only where they are cut away.
+	Inputs.TerrainBounds = bPhotoTiles ? SceneryBounds : FBox2D(ForceInit);
 
 	FOzMeshBuilder Solid;
 	FOzMeshBuilder Detail;

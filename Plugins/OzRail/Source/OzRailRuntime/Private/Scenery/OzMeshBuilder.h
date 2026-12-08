@@ -57,6 +57,32 @@ public:
 
 	void SetSurface(EOzSurface Surface) { Current = Surface; }
 
+	/**
+	 * If set, raises every vertex by Drape(X, Y): shapes are built as if on flat
+	 * ground at height 0 and come out standing on the real ground.
+	 */
+	TFunction<double(double, double)> Drape;
+
+	/**
+	 * While alive, shapes are built rigid instead of following the ground: every
+	 * vertex is raised by one height, the ground's at Foot, the lowest ground
+	 * under Outline, or a height given outright.
+	 */
+	struct FScopedStand
+	{
+		FScopedStand(FOzMeshBuilder& InBuilder, const FVector2D& Foot);
+		FScopedStand(FOzMeshBuilder& InBuilder, TConstArrayView<FVector2D> Outline);
+		FScopedStand(FOzMeshBuilder& InBuilder, double Height);
+		~FScopedStand();
+		double GetHeight() const { return Height; }
+
+	private:
+		void Hold(double InHeight);
+		FOzMeshBuilder& Builder;
+		TFunction<double(double, double)> Previous;
+		double Height = 0.0;
+	};
+
 	/** A vertex colour from an sRGB colour; Glow 0 to 1 makes it light up in that colour. */
 	static FColor Colour(uint8 R, uint8 G, uint8 B, float Glow = 0.0f);
 	static FColor Colour(const FColor& SRGB, float Glow = 0.0f) { return Colour(SRGB.R, SRGB.G, SRGB.B, Glow); }
@@ -72,6 +98,13 @@ public:
 	/** A four-sided face, corners in order round it. Its normal is worked out unless given. */
 	void Quad(const FVector& A, const FVector& B, const FVector& C, const FVector& D, const FColor& Colour);
 	void Quad(const FVector& A, const FVector& B, const FVector& C, const FVector& D, const FColor& Colour, const FVector& Normal);
+
+	/** A four-sided face with a normal at each corner, for smoothly shaded ground. */
+	void QuadSmooth(const FVector& A, const FVector& B, const FVector& C, const FVector& D,
+		const FVector& NA, const FVector& NB, const FVector& NC, const FVector& ND, const FColor& Colour);
+
+	/** Line with points added so no piece is longer than Spacing (for strips that follow the ground). */
+	static TArray<FVector2D> Densify(TConstArrayView<FVector2D> Line, double Spacing);
 
 	/** A box: its centre, the direction of its length, and length, width and height. */
 	void Box(const FVector& Centre, const FVector& Forward, const FVector& Size, const FColor& Colour);
@@ -113,6 +146,9 @@ private:
 
 	/** The left edge and right edge of a strip along Line, mitred at the corners. */
 	static void Edges(TConstArrayView<FVector2D> Line, double Left, double Right, TArray<FVector2D>& OutLeft, TArray<FVector2D>& OutRight);
+
+	/** Flat strip along Line between two offsets; on draped ground, cut lengthwise so it follows the ground. */
+	void Strip(TConstArrayView<FVector2D> Line, double Right, double Left, double Z, const FColor& Colour);
 
 	struct FSection
 	{

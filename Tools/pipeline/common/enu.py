@@ -41,3 +41,27 @@ def make_local(lat0, lon0):
         return east, north, up
 
     return local
+
+
+def make_inverse(lat0, lon0):
+    """A function (east, north) -> (lat, lon), the inverse of make_local at the ellipsoid surface."""
+    x0, y0, z0 = to_ecef(lat0, lon0)
+    phi, lam = math.radians(lat0), math.radians(lon0)
+    sp, cp, sl, cl = math.sin(phi), math.cos(phi), math.sin(lam), math.cos(lam)
+
+    def geodetic(east, north, up=0.0):
+        # Back to ECEF along the tangent plane's axes, then to latitude and longitude (Bowring).
+        x = x0 - sl * east - sp * cl * north + cp * cl * up
+        y = y0 + cl * east - sp * sl * north + cp * sl * up
+        z = z0 + cp * north + sp * up
+        lon = math.atan2(y, x)
+        p = math.hypot(x, y)
+        b = A * (1.0 - F)
+        ep2 = (A * A - b * b) / (b * b)
+        theta = math.atan2(z * A, p * b)
+        lat = math.atan2(z + ep2 * b * math.sin(theta) ** 3, p - E2 * A * math.cos(theta) ** 3)
+        # The tangent plane sits above the ellipsoid away from the origin; dropping to its surface
+        # along the normal moves the point only negligibly over a few kilometres.
+        return math.degrees(lat), math.degrees(lon)
+
+    return geodetic

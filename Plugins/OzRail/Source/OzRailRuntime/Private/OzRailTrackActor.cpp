@@ -242,8 +242,9 @@ void AOzRailTrackActor::DrawTrack()
 void AOzRailTrackActor::AddPlatform(const FOzRailPlatform& Platform)
 {
 	const FVector Direction(Platform.Along.GetSafeNormal(), 0.0);
-	PlatformBoxes->AddInstance(BoxTransform(FVector(Platform.Centre, 0.5 * PlatformTopMetres), Direction,
-		FVector(Platform.Length, Platform.Width, PlatformTopMetres)), true);
+	// The box goes a metre below the track so it meets sloping ground.
+	PlatformBoxes->AddInstance(BoxTransform(FVector(Platform.Centre, Platform.BaseZ + 0.5 * (PlatformTopMetres - 1.0)), Direction,
+		FVector(Platform.Length, Platform.Width, PlatformTopMetres + 1.0)), true);
 	Platforms.Add(Platform);
 }
 

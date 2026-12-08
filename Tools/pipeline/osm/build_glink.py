@@ -11,7 +11,9 @@ Reads Data/Raw/glink/osm/burleigh_heads.json (see fetch_glink.py) and writes:
 Coordinates are metres from the origin (Burleigh Heads station) on the local
 east-north tangent plane there (common/enu.py): X east, Y north, Z up, which
 is also the sim's frame, and the frame a Cesium georeference at the same
-origin uses. Heights are all zero until elevation is added.
+origin uses. Heights come from the route's heightmap if there is one
+(elevation/build_glink_heightmap.py, which needs this script's output first,
+so run this again after it): the ground at the station is 0.
 
 Every light rail way is in the graph, crossovers included. Ways are split
 wherever another way meets them, so points (one track dividing in two) and
@@ -36,6 +38,7 @@ from collections import defaultdict
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, "..", "common"))
 from enu import make_local  # noqa: E402
+from heightmap import Heightmap  # noqa: E402
 from mga import to_mga56  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -109,6 +112,10 @@ def main():
             })
 
     smooth_graph(nodes, edges)
+    heightmap = Heightmap.load(OUT)
+    if heightmap is not None:
+        densify(nodes, edges, 5.0)  # so the rails can follow the ground between points
+    apply_heights(nodes, edges, heightmap)
 
     # Line ends that are not where this extract cuts the line off: buffer stops.
     degree = defaultdict(int)
@@ -358,6 +365,51 @@ def smooth_graph(nodes, edges):
             start, end = ends(k, forward)
             for node, index in ((start, a), (end, b)):
                 nodes[node]["position"] = [smooth[index][0], smooth[index][1], 0.0]
+
+
+def densify(nodes, edges, spacing):
+    """Splits straight runs into pieces at most spacing metres long."""
+    for edge in edges:
+        line = [nodes[edge["start"]]["position"]] + edge["points"] + [nodes[edge["end"]]["position"]]
+        out = []
+        for a, b in zip(line, line[1:]):
+            pieces = max(1, math.ceil(math.dist(a[:2], b[:2]) / spacing))
+            for k in range(1, pieces):
+                t = k / pieces
+                out.append([round(a[0] + (b[0] - a[0]) * t, 3), round(a[1] + (b[1] - a[1]) * t, 3), 0.0])
+            out.append(list(b))
+        edge["points"] = [list(p) for p in out[:-1]]
+
+
+def apply_heights(nodes, edges, heightmap, reach=8.0):
+    """Gives every track point the ground's height there, averaged over reach metres either
+    side along the ground (bare-earth LiDAR: the road the rails are set in), so the rails
+    follow grades without picking up every bump."""
+    if heightmap is None:
+        return
+
+    def ground(x, y, direction):
+        dx, dy = direction
+        samples = [heightmap.at(x + dx * t, y + dy * t) for t in (-reach, -reach / 2, 0.0, reach / 2, reach)]
+        return round(sum(samples) / len(samples), 3)
+
+    def direction_at(points, i):
+        a = points[max(i - 1, 0)]
+        b = points[min(i + 1, len(points) - 1)]
+        d = (b[0] - a[0], b[1] - a[1])
+        n = math.hypot(*d) or 1.0
+        return (d[0] / n, d[1] / n)
+
+    node_set = set()
+    for edge in edges:
+        line = [nodes[edge["start"]]["position"]] + edge["points"] + [nodes[edge["end"]]["position"]]
+        for i, point in enumerate(line[1:-1], start=1):
+            point[2] = ground(point[0], point[1], direction_at(line, i))
+        for node_id, i in ((edge["start"], 0), (edge["end"], len(line) - 1)):
+            if node_id not in node_set:
+                position = nodes[node_id]["position"]
+                position[2] = ground(position[0], position[1], direction_at(line, i))
+                node_set.add(node_id)
 
 
 def _maxspeed(text):

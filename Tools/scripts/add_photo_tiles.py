@@ -31,11 +31,12 @@ import unreal
 MAP = "/Game/OzTrains/Routes/GLink/L_BurleighHeads"
 GOOGLE_PHOTOREALISTIC_ION_ASSET = 2275207
 
-# Ellipsoid height that puts the tiles' ground, just outside our scenery, at rail
-# top: what the game measured (AOzRailRouteTrack::AlignPhotoTiles logs it). Setting
-# it here means the game rarely has to move the georeference, which makes Cesium
-# rebuild the tiles.
-FIRST_GUESS_HEIGHT = 44.4
+# Ellipsoid height of the station's ground, so the tiles' ground just outside our
+# scenery meets the LiDAR ground there: what the game measured
+# (AOzRailRouteTrack::AlignPhotoTiles logs it; 44.96 to 45.04 m). Setting it here
+# means the game rarely has to move the georeference, which makes Cesium rebuild
+# the tiles, and is close enough when too few tiles load to measure.
+FIRST_GUESS_HEIGHT = 45.0
 
 root = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 route = json.load(open(os.path.join(root, "Data", "Processed", "glink", "route.json"), encoding="utf-8"))

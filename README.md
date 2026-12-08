@@ -259,6 +259,9 @@ one go.
   builds `Data/Processed/glink` in metres from the station, on the local
   east-north plane there (the frame a Cesium georeference at the station
   uses, so photo tiles line up with the track).
+- `Tools/pipeline/elevation`: fetches the 1 m LiDAR ground model around the
+  line and turns it into `heightmap.*` and `landcover.r8`; `build_glink.py`
+  then gives the track the ground's heights.
   - `AOzRailTrainActor`: one vehicle, drawn as a box the size of a tram. On
     the host it copies sim state into a replicated struct (`Net/`); clients
     run that state forward at its speed until the next update.
@@ -269,7 +272,8 @@ one go.
 - Burleigh Heads around the track, built at load from
   `Data/Processed/glink/scenery.json` by `OzRailRuntime`'s scenery builder
   (procedural meshes in one vertex-coloured material,
-  `Tools/scripts/make_scenery_material.py`): streets with lane markings,
+  `Tools/scripts/make_scenery_material.py`), on the real ground from the
+  LiDAR heightmap, levelled under the track: streets with lane markings,
   footpaths, 341 buildings at their OSM heights, parks, the beach and sea,
   Norfolk Island pines, shelters and street furniture. The station follows
   the Stage 3 design: island platform, orange fabric canopy on steel columns,
@@ -316,8 +320,7 @@ one go.
 - **Things OpenStreetMap does not say**: platform height, canopy size, pole
   positions and the track's surface are informed guesses (see
   `Plugins/OzRail/Source/OzRailRuntime/Private/Scenery/OzRailScenery.cpp`);
-  replace them with survey or design figures when we have them. Ground is
-  flat until elevation is added.
+  replace them with survey or design figures when we have them.
 - **Steam sessions**: hosting and joining through Steam, in
   `Source/OzTrains/Online`.
 - **Input assets**: the cab reads keys directly. Move to Enhanced Input once

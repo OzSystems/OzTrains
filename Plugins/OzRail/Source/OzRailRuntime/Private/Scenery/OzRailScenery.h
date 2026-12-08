@@ -4,6 +4,7 @@
 #include "OzRailTrackActor.h"
 
 class FJsonObject;
+class FOzHeightmap;
 class FOzMeshBuilder;
 
 /**
@@ -37,7 +38,19 @@ namespace OzRail::Scenery
 		 * the streets, ground, buildings and trees from scenery.json.
 		 */
 		bool bCorridorOnly = false;
+
+		/** The real ground (heightmap.json); null or invalid for flat ground. Everything is draped on it. */
+		const FOzHeightmap* Ground = nullptr;
+
+		/** Where to build the ground itself; invalid for all of the heightmap. */
+		FBox2D TerrainBounds = FBox2D(ForceInit);
 	};
+
+	/**
+	 * The terrain mesh uses every TerrainStep-th heightmap sample; draping uses
+	 * the same triangles (FOzHeightmap::OnGrid) so everything sits on it.
+	 */
+	constexpr int32 TerrainStep = 3;
 
 	void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail);
 }

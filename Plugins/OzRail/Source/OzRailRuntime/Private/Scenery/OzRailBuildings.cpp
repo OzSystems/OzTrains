@@ -345,6 +345,7 @@ void BuildBuildings(const TSharedPtr<FJsonObject>& Root, const TArray<FRoadLine>
 		{
 			continue;
 		}
+		const FOzMeshBuilder::FScopedStand Stand(Solid, Outline);
 		const double Height = Building->GetNumberField(TEXT("height"));
 		const double MinHeight = Building->GetNumberField(TEXT("min_height"));
 		const int32 Levels = FMath::Max(1, static_cast<int32>(Building->GetNumberField(TEXT("levels"))));

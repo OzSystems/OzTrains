@@ -6,9 +6,11 @@ built from OpenStreetMap. This adds the real place around them, streamed
 from Google's Photorealistic 3D Tiles through Cesium for Unreal, lined up
 with the track.
 
-Once a Cesium tileset is in the map, the route track builds only the railway
-corridor (track, station, overhead line, platform furniture) and leaves the
-ground, streets, buildings and trees to the tiles. Nothing to switch.
+Once a Cesium tileset is in the map, the route track keeps building its own
+world inside the area `scenery.json` covers (the ground from the LiDAR
+heightmap, streets, buildings, trees, the station and overhead line), hides
+the tiles there, and leaves everything beyond to the tiles. Nothing to
+switch.
 
 ## What it needs from you
 
@@ -37,13 +39,15 @@ With the plugin installed and the editor open on `L_BurleighHeads`:
 3. Add a **Cesium Georeference** and set its origin to Burleigh Heads station,
    the route's origin in `Data/Processed/glink/route.json`:
    - Latitude `-28.089883`, Longitude `153.453027`
-   - Height: the road's height above the ellipsoid there. Start at about
-     `45` m (the highway is a few metres above sea level, and the geoid is
-     about 40 m above the ellipsoid on the Gold Coast), then raise or lower it
-     until the tiles' road surface meets the railheads.
+   - Height: about `45` m, the station's ground above the ellipsoid (the
+     highway is about 5.5 m above sea level, and the geoid is about 40 m
+     above the ellipsoid on the Gold Coast). It need not be exact: once the
+     detailed tiles are in, the route track traces down onto them just
+     outside its own area and moves the origin until their ground meets the
+     LiDAR ground there (the log says by how much).
 4. Add **Google Photorealistic 3D Tiles** from the Cesium panel's Quick Add.
-5. Keep the tileset's physics meshes on so players can walk on it. The track
-   actor drops its own ground plane by itself when it finds the tileset.
+5. Keep the tileset's physics meshes on so players can walk on it beyond our
+   area. The track actor finds the tileset by itself.
 
 The route's data is in the local east-north frame at the station
 (`Tools/pipeline/common/enu.py`), the same frame the georeference sets up,

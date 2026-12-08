@@ -53,7 +53,12 @@ FColor FOzMeshBuilder::Shade(const FColor& Linear, float Factor)
 int32 FOzMeshBuilder::Vertex(const FVector& Sim, const FVector& SimNormal, const FColor& Colour)
 {
 	FSection& Into = Section();
-	Into.Positions.Add(OzRail::SimToUnreal(Sim));
+	FVector Draped = Sim;
+	if (Drape)
+	{
+		Draped.Z += Drape(Sim.X, Sim.Y);
+	}
+	Into.Positions.Add(OzRail::SimToUnreal(Draped));
 	Into.Normals.Add(OzRail::SimDirectionToUnreal(SimNormal).GetSafeNormal());
 	Into.Colours.Add(Colour);
 	Into.UVs.Add(FVector2D(Sim.X, Sim.Y + Sim.Z));
@@ -105,6 +110,74 @@ void FOzMeshBuilder::Quad(const FVector& A, const FVector& B, const FVector& C, 
 	const int32 ID = Vertex(D, Normal, Colour);
 	Indexed(IA, IB, IC);
 	Indexed(IA, IC, ID);
+}
+
+FOzMeshBuilder::FScopedStand::FScopedStand(FOzMeshBuilder& InBuilder, const FVector2D& Foot)
+	: Builder(InBuilder), Previous(InBuilder.Drape)
+{
+	Hold(Previous ? Previous(Foot.X, Foot.Y) : 0.0);
+}
+
+FOzMeshBuilder::FScopedStand::FScopedStand(FOzMeshBuilder& InBuilder, TConstArrayView<FVector2D> Outline)
+	: Builder(InBuilder), Previous(InBuilder.Drape)
+{
+	double Lowest = Outline.IsEmpty() || !Previous ? 0.0 : TNumericLimits<double>::Max();
+	if (Previous)
+	{
+		for (const FVector2D& Point : Outline)
+		{
+			Lowest = FMath::Min(Lowest, Previous(Point.X, Point.Y));
+		}
+	}
+	Hold(Lowest);
+}
+
+FOzMeshBuilder::FScopedStand::FScopedStand(FOzMeshBuilder& InBuilder, double InHeight)
+	: Builder(InBuilder), Previous(InBuilder.Drape)
+{
+	Hold(InHeight);
+}
+
+FOzMeshBuilder::FScopedStand::~FScopedStand()
+{
+	Builder.Drape = MoveTemp(Previous);
+}
+
+void FOzMeshBuilder::FScopedStand::Hold(double InHeight)
+{
+	Height = InHeight;
+	Builder.Drape = [InHeight](double, double) { return InHeight; };
+}
+
+void FOzMeshBuilder::QuadSmooth(const FVector& A, const FVector& B, const FVector& C, const FVector& D,
+	const FVector& NA, const FVector& NB, const FVector& NC, const FVector& ND, const FColor& Colour)
+{
+	const int32 IA = Vertex(A, NA, Colour);
+	const int32 IB = Vertex(B, NB, Colour);
+	const int32 IC = Vertex(C, NC, Colour);
+	const int32 ID = Vertex(D, ND, Colour);
+	Indexed(IA, IB, IC);
+	Indexed(IA, IC, ID);
+}
+
+TArray<FVector2D> FOzMeshBuilder::Densify(TConstArrayView<FVector2D> Line, double Spacing)
+{
+	TArray<FVector2D> Out;
+	for (int32 Index = 0; Index < Line.Num(); ++Index)
+	{
+		if (Index > 0)
+		{
+			const FVector2D& A = Line[Index - 1];
+			const FVector2D& B = Line[Index];
+			const int32 Pieces = FMath::Max(1, FMath::CeilToInt32(FVector2D::Distance(A, B) / Spacing));
+			for (int32 Piece = 1; Piece < Pieces; ++Piece)
+			{
+				Out.Add(FMath::Lerp(A, B, static_cast<double>(Piece) / Pieces));
+			}
+		}
+		Out.Add(Line[Index]);
+	}
+	return Out;
 }
 
 void FOzMeshBuilder::Box(const FVector& Centre, const FVector& Forward, const FVector& Size, const FColor& Colour)
@@ -274,11 +347,23 @@ void FOzMeshBuilder::Ribbon(TConstArrayView<FVector2D> Line, double Offset, doub
 	{
 		return;
 	}
-	TArray<FVector2D> LeftEdge, RightEdge;
-	Edges(Line, Offset + 0.5 * Width, Offset - 0.5 * Width, LeftEdge, RightEdge);
-	for (int32 Index = 1; Index < Line.Num(); ++Index)
+	Strip(Line, Offset - 0.5 * Width, Offset + 0.5 * Width, Z, Colour);
+}
+
+void FOzMeshBuilder::Strip(TConstArrayView<FVector2D> Line, double Right, double Left, double Z, const FColor& Colour)
+{
+	// On draped ground, pieces no more than 3 m across, so a wide road follows its crown.
+	const int32 Pieces = Drape ? FMath::Max(1, FMath::CeilToInt32(FMath::Abs(Left - Right) / 3.0)) : 1;
+	TArray<FVector2D> Inner, Outer, Unused;
+	Edges(Line, Right, Right, Inner, Unused);
+	for (int32 Piece = 1; Piece <= Pieces; ++Piece)
 	{
-		Quad(FVector(RightEdge[Index - 1], Z), FVector(RightEdge[Index], Z), FVector(LeftEdge[Index], Z), FVector(LeftEdge[Index - 1], Z), Colour, FVector::UpVector);
+		Edges(Line, FMath::Lerp(Right, Left, static_cast<double>(Piece) / Pieces), Right, Outer, Unused);
+		for (int32 Index = 1; Index < Line.Num(); ++Index)
+		{
+			Quad(FVector(Inner[Index - 1], Z), FVector(Inner[Index], Z), FVector(Outer[Index], Z), FVector(Outer[Index - 1], Z), Colour, FVector::UpVector);
+		}
+		Swap(Inner, Outer);
 	}
 }
 
@@ -306,12 +391,12 @@ void FOzMeshBuilder::RaisedRibbon(TConstArrayView<FVector2D> Line, double Width,
 		const FVector2D& L1 = LeftEdge[Index];
 		const FVector2D& R0 = RightEdge[Index - 1];
 		const FVector2D& R1 = RightEdge[Index];
-		Quad(FVector(R0, Top), FVector(R1, Top), FVector(L1, Top), FVector(L0, Top), TopColour, FVector::UpVector);
 		const FVector2D Along = (Line[Index] - Line[Index - 1]).GetSafeNormal();
 		const FVector LeftOut(-Along.Y, Along.X, 0.0);
 		Quad(FVector(L0, Bottom), FVector(L1, Bottom), FVector(L1, Top), FVector(L0, Top), SideColour, LeftOut);
 		Quad(FVector(R1, Bottom), FVector(R0, Bottom), FVector(R0, Top), FVector(R1, Top), SideColour, -LeftOut);
 	}
+	Strip(Line, -0.5 * Width, 0.5 * Width, Top, TopColour);
 	// Ends.
 	const FVector2D Start = (Line[0] - Line[1]).GetSafeNormal();
 	const FVector2D End = (Line.Last() - Line[Line.Num() - 2]).GetSafeNormal();

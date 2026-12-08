@@ -1,0 +1,25 @@
+{
+ "origin": [
+  -1162.0,
+  -680.1
+ ],
+ "spacing": 2.0,
+ "width": 924,
+ "height": 1405,
+ "rows": "south to north",
+ "encoding": "uint16 little-endian, centimetres above (origin_ahd - offset_m)",
+ "offset_m": 100.0,
+ "origin_ahd": 5.453,
+ "landcover": {
+  "file": "landcover.r8",
+  "classes": {
+   "ground": 0,
+   "grass": 1,
+   "sand": 2,
+   "wood": 3,
+   "paved": 4,
+   "water": 5
+  }
+ },
+ "source": "SE Queensland 2014 LiDAR 1 m DEM, (c) The State of Queensland (CC BY 4.0; served CC BY-NC). See Data/SOURCES.md."
+}

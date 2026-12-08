@@ -141,7 +141,7 @@ int32 SOzTrainsOverlay::OnPaint(const FPaintArgs& Args, const FGeometry& Allotte
 	PaintEmergency(P, Data, Screen);
 
 	// The ODbL asks for this wherever the map data is shown.
-	P.Text(Screen - FVector2f(ScreenMargin, ScreenMargin + 14.0f), TEXT("Map data © OpenStreetMap contributors"), Font("Regular", 8),
+	P.Text(Screen - FVector2f(ScreenMargin, ScreenMargin + 14.0f), TEXT("Map data © OpenStreetMap contributors · Elevation © State of Queensland (CC BY 4.0)"), Font("Regular", 8),
 		Alpha(Cream, 0.45f), 1.0f);
 
 	if (Data.bSeatNudged)

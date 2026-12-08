@@ -23,6 +23,9 @@ struct FOzRailPlatform
 	double Length = 0.0;
 	double Width = 0.0;
 
+	/** Height of the track beside it (the platform's top is PlatformTopMetres above this). */
+	double BaseZ = 0.0;
+
 	/**
 	 * The stop position on the track serving it, if known (OpenStreetMap puts
 	 * it where the front of the train stops). Drivers aim to stop with the
