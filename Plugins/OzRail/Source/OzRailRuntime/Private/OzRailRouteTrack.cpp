@@ -1,7 +1,11 @@
 #include "OzRailRouteTrack.h"
 
 #include "Dom/JsonObject.h"
+#include "CollisionQueryParams.h"
+#include "Engine/World.h"
 #include "EngineUtils.h"
+#include "OzRailCoordinates.h"
+#include "TimerManager.h"
 #include "HAL/PlatformTime.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
@@ -39,6 +43,116 @@ namespace
 
 AOzRailRouteTrack::AOzRailRouteTrack()
 {
+}
+
+void AOzRailRouteTrack::BeginPlay()
+{
+	Super::BeginPlay();
+	if (bPhotoTiles)
+	{
+		GetWorldTimerManager().SetTimer(AlignTimer, this, &AOzRailRouteTrack::AlignPhotoTiles, 1.0f, true, 2.0f);
+	}
+}
+
+void AOzRailRouteTrack::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	GetWorldTimerManager().ClearTimer(AlignTimer);
+	Super::EndPlay(EndPlayReason);
+}
+
+namespace
+{
+	bool IsClassNamed(const UObject* Object, const TCHAR* Name)
+	{
+		return Object != nullptr && Object->GetClass()->GetName().Contains(Name);
+	}
+}
+
+void AOzRailRouteTrack::AlignPhotoTiles()
+{
+	constexpr int32 MaxAttempts = 120;
+	constexpr double NearStationMetres = 160.0;
+	constexpr double CloseEnoughMetres = 0.05;
+
+	if (++AlignAttempts > MaxAttempts)
+	{
+		UE_LOG(LogOzRail, Warning, TEXT("%s: photo tiles never loaded around the station; ground not lined up (is Cesium ion connected?)"), *GetName());
+		GetWorldTimerManager().ClearTimer(AlignTimer);
+		return;
+	}
+
+	AActor* Georeference = nullptr;
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (IsClassNamed(*It, TEXT("CesiumGeoreference")))
+		{
+			Georeference = *It;
+			break;
+		}
+	}
+	const FRailGraph* Graph = GetGraph();
+	if (Georeference == nullptr || Graph == nullptr)
+	{
+		GetWorldTimerManager().ClearTimer(AlignTimer);
+		return;
+	}
+
+	// Where the tiles' surface is under the track near the station (the road the rails are set in).
+	TArray<double> Heights;
+	FCollisionQueryParams Params(TEXT("OzAlignPhotoTiles"), true);
+	for (FRailEdgeId EdgeId = FirstEdge; EdgeId < EndEdge; ++EdgeId)
+	{
+		const TArray<FVector>& Line = Graph->GetEdge(EdgeId).Centreline;
+		for (int32 Index = 0; Index < Line.Num(); Index += 3)
+		{
+			const FVector2D At(Line[Index]);
+			if (At.Size() > NearStationMetres)
+			{
+				continue;
+			}
+			const FVector Top = OzRail::SimToUnreal(FVector(At, 300.0));
+			const FVector Bottom = OzRail::SimToUnreal(FVector(At, -300.0));
+			TArray<FHitResult> Hits;
+			GetWorld()->LineTraceMultiByChannel(Hits, Top, Bottom, ECC_Visibility, Params);
+			for (const FHitResult& Hit : Hits)
+			{
+				if (IsClassNamed(Hit.GetActor(), TEXT("Cesium3DTileset")))
+				{
+					Heights.Add(OzRail::UnrealToSim(Hit.ImpactPoint).Z);
+					break;
+				}
+			}
+		}
+	}
+	if (Heights.Num() < 5)
+	{
+		return; // Still streaming in.
+	}
+	Heights.Sort();
+	const double Surface = Heights[Heights.Num() / 2];
+	const double Shift = Surface - (RailTopMetres - 0.01);
+
+	const FDoubleProperty* HeightProperty = FindFProperty<FDoubleProperty>(Georeference->GetClass(), TEXT("OriginHeight"));
+	UFunction* SetHeight = Georeference->FindFunction(TEXT("SetOriginHeight"));
+	if (HeightProperty == nullptr || SetHeight == nullptr)
+	{
+		UE_LOG(LogOzRail, Warning, TEXT("%s: this Cesium georeference has no OriginHeight to adjust"), *GetName());
+		GetWorldTimerManager().ClearTimer(AlignTimer);
+		return;
+	}
+	const double Height = HeightProperty->GetPropertyValue_InContainer(Georeference);
+	if (FMath::Abs(Shift) < CloseEnoughMetres)
+	{
+		UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles lined up: georeference origin height %.2f m (%d samples)"), *GetName(), Height, Heights.Num());
+		GetWorldTimerManager().ClearTimer(AlignTimer);
+		return;
+	}
+
+	// The tiles' road is Shift metres above rail top: put the origin that much higher.
+	struct { double NewValue; } Args{ Height + Shift };
+	Georeference->ProcessEvent(SetHeight, &Args);
+	UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles' road was %.2f m off rail top; georeference origin height %.2f -> %.2f m"),
+		*GetName(), Shift, Height, Height + Shift);
 }
 
 void AOzRailRouteTrack::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const

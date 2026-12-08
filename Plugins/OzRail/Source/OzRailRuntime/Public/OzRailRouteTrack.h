@@ -60,6 +60,8 @@ public:
 	TSoftObjectPtr<UMaterialInterface> SceneryMaterial = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(TEXT("/Game/OzTrains/Environment/M_OzVertexColour.M_OzVertexColour")));
 
 protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual bool AddToGraph(FRailGraph& Graph) override;
 	virtual void AddScenery() override;
 
@@ -88,6 +90,15 @@ private:
 
 	/** The map streams real surroundings (a Cesium tileset), so only the corridor is built. */
 	bool bPhotoTiles = false;
+
+	/**
+	 * Raises or lowers the map's Cesium georeference until the tiles' road
+	 * surface beside the track sits at rail top, by tracing down onto the tiles
+	 * as they stream in. Reflection only, so the plugin is not a dependency.
+	 */
+	void AlignPhotoTiles();
+	FTimerHandle AlignTimer;
+	int32 AlignAttempts = 0;
 
 	/** route.json's origin, in degrees. */
 	double OriginLatitude = 0.0;
