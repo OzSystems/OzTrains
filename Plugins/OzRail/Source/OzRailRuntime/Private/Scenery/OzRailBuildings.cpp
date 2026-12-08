@@ -7,6 +7,10 @@
 
 namespace OzRail::Scenery
 {
+// Its own namespace: unity builds compile this file together with OzRailScenery.cpp,
+// whose private helpers have some of the same names.
+namespace Buildings
+{
 namespace
 {
 	using FMB = FOzMeshBuilder;
@@ -318,7 +322,7 @@ namespace
 	}
 }
 
-void BuildBuildings(const TSharedPtr<FJsonObject>& Root, const TArray<FRoadLine>& Roads, FOzMeshBuilder& Solid)
+void Build(const TSharedPtr<FJsonObject>& Root, const TArray<FRoadLine>& Roads, FOzMeshBuilder& Solid)
 {
 	// Gold Coast palettes, sRGB.
 	const FColor HouseWalls[] = { FMB::Colour(150, 88, 68), FMB::Colour(172, 118, 94), FMB::Colour(206, 188, 162), FMB::Colour(236, 233, 226),
@@ -492,5 +496,11 @@ void BuildBuildings(const TSharedPtr<FJsonObject>& Root, const TArray<FRoadLine>
 			}
 		}
 	}
+}
+}
+
+void BuildBuildings(const TSharedPtr<FJsonObject>& Root, const TArray<FRoadLine>& Roads, FOzMeshBuilder& Solid)
+{
+	Buildings::Build(Root, Roads, Solid);
 }
 }

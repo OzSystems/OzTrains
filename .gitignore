@@ -4,6 +4,9 @@ Intermediate/
 Saved/
 DerivedDataCache/
 
+# Packaged builds (Tools/scripts/package.ps1)
+/Packaged/
+
 # Generated project files
 *.sln
 *.suo

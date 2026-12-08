@@ -221,6 +221,26 @@ powershell -File Tools/scripts/play.ps1
 In the editor, Play runs it in the viewport; F11 there makes that fill the
 screen.
 
+### A packaged build
+
+`Tools/scripts/package.ps1` packages the game on its own, no editor needed to
+run it, into `Packaged\Windows\OzTrains.exe`:
+
+```
+powershell -File Tools/scripts/package.ps1
+```
+
+The first run takes a long time (it compiles every shader); later ones reuse
+that work. It includes your imported tram model and your Cesium connection if
+you have them, so such a build is for your own testing: don't pass it on.
+`-NoModel` leaves the model out.
+
+Known issue: Cesium's photo tiles don't draw in a packaged build yet. Everything
+of our own does, out to the edge of the scenery area, and past it is sky.
+Cesium rejects every 3D model tile ("Error when parsing JSON content ... byte
+offset 0"), and its log lines bypass Unreal's logger, which points at the
+plugin as compiled into the game. `play.ps1` runs the same game with the tiles.
+
 ## Trying multiplayer
 
 `-nosteam` skips Steam, and players connect by address instead. Start a host,
