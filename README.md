@@ -235,11 +235,12 @@ that work. It includes your imported tram model and your Cesium connection if
 you have them, so such a build is for your own testing: don't pass it on.
 `-NoModel` leaves the model out.
 
-Known issue: Cesium's photo tiles don't draw in a packaged build yet. Everything
-of our own does, out to the edge of the scenery area, and past it is sky.
-Cesium rejects every 3D model tile ("Error when parsing JSON content ... byte
-offset 0"), and its log lines bypass Unreal's logger, which points at the
-plugin as compiled into the game. `play.ps1` runs the same game with the tiles.
+Cesium for Unreal must stay a required plugin in `OzTrains.uproject`, not
+an optional one. With an engine from the Epic Games Launcher, a packaged
+Development build skips optional plugins it doesn't know were built ("Ignored
+optional reference to 'CesiumForUnreal' plugin; plugin was not built by
+target"). Cesium's code is still linked in, but its module never starts, so
+every 3D model tile is rejected and no photo tiles draw.
 
 ## Trying multiplayer
 
@@ -330,7 +331,9 @@ one go.
 ## Not done yet
 
 - **Cesium for Unreal**: install it to the engine from Fab rather than into
-  `Plugins/`, so it stays out of the repo.
+  `Plugins/`, so it stays out of the repo. The project requires it. Without
+  it, Unreal offers to disable it and open anyway, and the map then has no
+  photo tiles.
 - **Real vehicle figures**: mass, tractive effort and braking rates for the
   Flexity 2, with sources, in `Docs/rolling-stock/flexity2.md`.
 - **Signals and route setting**: points are worked by the driver (T) for

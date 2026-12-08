@@ -34,8 +34,7 @@
 		},
 		{
 			"Name": "CesiumForUnreal",
-			"Enabled": true,
-			"Optional": true
+			"Enabled": true
 		}
 	]
 }
