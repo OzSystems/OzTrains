@@ -3,6 +3,7 @@
 #include "Dom/JsonObject.h"
 #include "Math/RandomStream.h"
 #include "Scenery/OzMeshBuilder.h"
+#include "Scenery/OzRailBuildings.h"
 #include "Track/RailGraph.h"
 
 namespace OzRail::Scenery
@@ -544,6 +545,32 @@ namespace
 				Detail.Ribbon(Line, 0.0, Width, RoadZ, bMajor ? Asphalt : AsphaltMinor);
 			}
 
+			// Street lights down both sides of main roads: galvanised poles with an arm out over the road.
+			if (bMajor)
+			{
+				const FSurface LampSurface(Solid, EOzSurface::Plain);
+				const FColor Galvanised = FMB::Colour(164, 168, 170);
+				const double Length = FMB::LineLength(Line);
+				for (double At = 12.0; At < Length; At += 35.0)
+				{
+					const TArray<FVector2D> Piece = FMB::SubLine(Line, At, FMath::Min(At + 1.0, Length));
+					if (Piece.Num() < 2)
+					{
+						continue;
+					}
+					const FVector2D Along = (Piece.Last() - Piece[0]).GetSafeNormal();
+					const FVector2D Left = Rotate90(Along);
+					for (const double Side : { -1.0, 1.0 })
+					{
+						const FVector2D Foot = Piece[0] + Left * (Side * (0.5 * Width + 1.0));
+						const FVector2D Over = Foot - Left * (Side * 2.2);
+						Solid.Cylinder(FVector(Foot, GroundZ), 9.0, 0.11, 0.07, 8, Galvanised);
+						Solid.Beam(FVector(Foot, GroundZ + 8.8), FVector(Over, GroundZ + 9.3), 0.07, 0.07, Galvanised);
+						Solid.Box(FVector(Over, GroundZ + 9.25), FVector(Left * -Side, 0.0), FVector(0.7, 0.3, 0.14), FMB::Colour(120, 124, 126));
+					}
+				}
+			}
+
 			if (!bMajor && Kind != TEXT("residential"))
 			{
 				continue;
@@ -629,77 +656,6 @@ namespace
 		if (Root->TryGetObjectField(TEXT("sea"), Sea))
 		{
 			Detail.Flat(ReadLine(*Sea, TEXT("outline")), ReadInts(*Sea, TEXT("triangles")), SeaZ, FMB::Colour(34, 92, 122));
-		}
-	}
-
-	void BuildBuildings(const TSharedPtr<FJsonObject>& Root, FMB& Solid)
-	{
-		static const TSet<FString> PlainKinds = { TEXT("house"), TEXT("garage"), TEXT("garages"), TEXT("shed"), TEXT("roof"),
-			TEXT("carport"), TEXT("hut"), TEXT("storage_tank"), TEXT("church"), TEXT("shelter") };
-
-		for (const TSharedPtr<FJsonObject>& Building : ReadObjects(Root, TEXT("buildings")))
-		{
-			const TArray<FVector2D> Outline = ReadLine(Building, TEXT("outline"));
-			const TArray<int32> Triangles = ReadInts(Building, TEXT("triangles"));
-			if (Outline.Num() < 3)
-			{
-				continue;
-			}
-			const double Height = Building->GetNumberField(TEXT("height"));
-			const double MinHeight = Building->GetNumberField(TEXT("min_height"));
-			const int32 Levels = FMath::Max(1, static_cast<int32>(Building->GetNumberField(TEXT("levels"))));
-			const FString Kind = Building->GetStringField(TEXT("kind"));
-			const FColor Facade = ReadColour(Building, TEXT("colour"), FMB::Colour(220, 214, 204));
-			const FColor Roof = ReadColour(Building, TEXT("roof_colour"), FMB::Shade(Facade, 0.72f));
-
-			const double Bottom = GroundZ + MinHeight;
-			const double Top = GroundZ + Height;
-			const bool bWindows = Levels >= 2 && !PlainKinds.Contains(Kind) && MinHeight <= 0.0;
-			const FSurface Walls(Solid, EOzSurface::Facade);
-			if (!bWindows)
-			{
-				Solid.Prism(Outline, Triangles, MinHeight > 0.0 ? FMath::Max(Bottom, Top - 0.35) : Bottom, Top, Facade, Roof);
-				continue;
-			}
-
-			// Floors of spandrel and window band, with a parapet above.
-			FRandomStream Random = StreamAt(Outline[0]);
-			const FColor Window = FMB::Shade(Glass, Random.FRandRange(0.85f, 1.25f));
-			const double Floor = (Height - 0.8) / Levels;
-			for (int32 Index = 0; Index < Outline.Num(); ++Index)
-			{
-				const FVector2D& A = Outline[Index];
-				const FVector2D& B = Outline[(Index + 1) % Outline.Num()];
-				const FVector2D Along = B - A;
-				if (Along.SizeSquared() < 1e-4)
-				{
-					continue;
-				}
-				const FVector Out = FVector(Along.Y, -Along.X, 0.0).GetSafeNormal();
-				// Glass bands are plain colour; the rest is rendered wall.
-				const auto Band = [&](double Z0, double Z1, const FColor& Colour)
-				{
-					const FSurface Surface(Solid, Colour == Window ? EOzSurface::Plain : EOzSurface::Facade);
-					Solid.Quad(FVector(A, Z0), FVector(B, Z0), FVector(B, Z1), FVector(A, Z1), Colour, Out);
-				};
-				const bool bShortWall = Along.Size() < 2.0;
-				for (int32 Level = 0; Level < Levels; ++Level)
-				{
-					const double Z0 = Bottom + Level * Floor;
-					if (bShortWall)
-					{
-						Band(Z0, Z0 + Floor, Facade);
-						continue;
-					}
-					const double Sill = Level == 0 ? 0.3 : 0.95;
-					Band(Z0, Z0 + Sill, Facade);
-					Band(Z0 + Sill, Z0 + Floor - 0.3, Window);
-					Band(Z0 + Floor - 0.3, Z0 + Floor, Facade);
-				}
-				Band(Bottom + Levels * Floor, Top, Facade);
-			}
-			const FSurface RoofSurface(Solid, EOzSurface::RoughConcrete);
-			Solid.Flat(Outline, Triangles, Top, Roof);
 		}
 	}
 
@@ -1028,7 +984,19 @@ void Build(const FInputs& Inputs, FOzMeshBuilder& Solid, FOzMeshBuilder& Detail)
 	{
 		BuildAreas(Root, Detail);
 		BuildRoads(Root, Solid, Detail);
-		BuildBuildings(Root, Solid);
+		// Streets, for finding the walls that face one (shopfronts, awnings).
+		TArray<FRoadLine> Streets;
+		for (const TSharedPtr<FJsonObject>& Road : ReadObjects(Root, TEXT("roads")))
+		{
+			FRoadLine& Street = Streets.AddDefaulted_GetRef();
+			Street.Line = ReadLine(Road, TEXT("points"));
+			Street.Width = Road->GetNumberField(TEXT("width"));
+			for (const FVector2D& Point : Street.Line)
+			{
+				Street.Bounds += Point;
+			}
+		}
+		BuildBuildings(Root, Streets, Solid);
 		BuildShelters(Root, Solid);
 		BuildBarriers(Root, Solid);
 	}

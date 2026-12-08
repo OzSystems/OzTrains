@@ -16,6 +16,7 @@ const TCHAR* GetSurfaceMaterialName(EOzSurface Surface)
 	case EOzSurface::Metal: return TEXT("MI_Metal");
 	case EOzSurface::Facade: return TEXT("MI_Facade");
 	case EOzSurface::RoughConcrete: return TEXT("MI_RoughConcrete");
+	case EOzSurface::Glass: return TEXT("M_OzGlass");
 	default: return TEXT("M_OzVertexColour");
 	}
 }

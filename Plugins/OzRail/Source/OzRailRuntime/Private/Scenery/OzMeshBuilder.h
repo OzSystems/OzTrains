@@ -23,6 +23,7 @@ enum class EOzSurface : uint8
 	Metal,
 	Facade,
 	RoughConcrete,
+	Glass,
 	Count
 };
 

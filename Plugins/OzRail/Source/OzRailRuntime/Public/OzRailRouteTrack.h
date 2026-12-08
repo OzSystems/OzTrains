@@ -4,6 +4,7 @@
 #include "OzRailTrackActor.h"
 #include "OzRailRouteTrack.generated.h"
 
+class FJsonObject;
 class UMaterialInterface;
 class UProceduralMeshComponent;
 
@@ -88,8 +89,16 @@ private:
 
 	TArray<FPlatform> PlatformOutlines;
 
-	/** The map streams real surroundings (a Cesium tileset), so only the corridor is built. */
+	/** The map streams real surroundings (a Cesium tileset). */
 	bool bPhotoTiles = false;
+
+	/** Photo tiles with no scenery area to cut out of them: build only the railway corridor. */
+	bool bCorridorOnly = false;
+
+	TSharedPtr<FJsonObject> SceneryJson;
+
+	/** The area scenery.json covers, where photo tiles are cut away. Invalid if it gives none. */
+	FBox2D SceneryBounds = FBox2D(ForceInit);
 
 	/**
 	 * Raises or lowers the map's Cesium georeference until the tiles' road
@@ -97,6 +106,14 @@ private:
 	 * as they stream in. Reflection only, so the plugin is not a dependency.
 	 */
 	void AlignPhotoTiles();
+
+	/**
+	 * Hides photo tiles that lie wholly inside SceneryBounds, where our own
+	 * scenery is, and stops them colliding. Uses "hidden in game", which
+	 * Cesium leaves alone (it shows and hides tiles with visibility).
+	 */
+	void HideTilesOverScenery();
+	FTimerHandle HideTilesTimer;
 	FTimerHandle AlignTimer;
 	int32 AlignAttempts = 0;
 	int32 AlignSteady = 0;

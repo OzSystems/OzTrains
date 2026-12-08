@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "CollisionQueryParams.h"
+#include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "OzRailCoordinates.h"
@@ -51,12 +52,17 @@ void AOzRailRouteTrack::BeginPlay()
 	if (bPhotoTiles)
 	{
 		GetWorldTimerManager().SetTimer(AlignTimer, this, &AOzRailRouteTrack::AlignPhotoTiles, 1.0f, true, 2.0f);
+		if (!bCorridorOnly && SceneryBounds.bIsValid)
+		{
+			GetWorldTimerManager().SetTimer(HideTilesTimer, this, &AOzRailRouteTrack::HideTilesOverScenery, 0.2f, true, 0.2f);
+		}
 	}
 }
 
 void AOzRailRouteTrack::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	GetWorldTimerManager().ClearTimer(AlignTimer);
+	GetWorldTimerManager().ClearTimer(HideTilesTimer);
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -65,6 +71,36 @@ namespace
 	bool IsClassNamed(const UObject* Object, const TCHAR* Name)
 	{
 		return Object != nullptr && Object->GetClass()->GetName().Contains(Name);
+	}
+}
+
+void AOzRailRouteTrack::HideTilesOverScenery()
+{
+	// The scenery area in Unreal's frame (Y flips), and a little in from its edge so tiles
+	// straddling it stay: better a sliver of overlap than a gap.
+	const FBox2D Cut = SceneryBounds.ExpandBy(-10.0);
+	const FVector A = OzRail::SimToUnreal(FVector(Cut.Min, 0.0));
+	const FVector B = OzRail::SimToUnreal(FVector(Cut.Max, 0.0));
+	const FBox2D Inside(FVector2D(FMath::Min(A.X, B.X), FMath::Min(A.Y, B.Y)), FVector2D(FMath::Max(A.X, B.X), FMath::Max(A.Y, B.Y)));
+
+	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+	{
+		if (!IsClassNamed(*It, TEXT("Cesium3DTileset")))
+		{
+			continue;
+		}
+		TArray<UPrimitiveComponent*> Pieces;
+		It->GetComponents<UPrimitiveComponent>(Pieces);
+		for (UPrimitiveComponent* Piece : Pieces)
+		{
+			const FBox Bounds = Piece->Bounds.GetBox();
+			const bool bOverScenery = Bounds.IsValid && Inside.IsInside(FVector2D(Bounds.Min)) && Inside.IsInside(FVector2D(Bounds.Max));
+			if (Piece->bHiddenInGame != bOverScenery)
+			{
+				Piece->SetHiddenInGame(bOverScenery);
+				Piece->SetCollisionEnabled(bOverScenery ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryAndPhysics);
+			}
+		}
 	}
 }
 
@@ -117,19 +153,43 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 		}
 	}
 
-	// Where the tiles' surface is under the track near the station (the road the rails are set in).
+	// Where to measure the tiles' ground. With our scenery cut into them: just outside the cut,
+	// so their ground meets ours there. Otherwise: under the track near the station.
+	TArray<FVector2D> Samples;
+	if (!bCorridorOnly && SceneryBounds.bIsValid)
+	{
+		const FBox2D Ring = SceneryBounds.ExpandBy(30.0);
+		for (double X = Ring.Min.X; X <= Ring.Max.X; X += 40.0)
+		{
+			Samples.Add(FVector2D(X, Ring.Min.Y));
+			Samples.Add(FVector2D(X, Ring.Max.Y));
+		}
+		for (double Y = Ring.Min.Y; Y <= Ring.Max.Y; Y += 40.0)
+		{
+			Samples.Add(FVector2D(Ring.Min.X, Y));
+			Samples.Add(FVector2D(Ring.Max.X, Y));
+		}
+	}
+	else
+	{
+		for (FRailEdgeId EdgeId = FirstEdge; EdgeId < EndEdge; ++EdgeId)
+		{
+			const TArray<FVector>& Line = Graph->GetEdge(EdgeId).Centreline;
+			for (int32 Index = 0; Index < Line.Num(); Index += 3)
+			{
+				if (FVector2D(Line[Index]).Size() <= NearStationMetres)
+				{
+					Samples.Add(FVector2D(Line[Index]));
+				}
+			}
+		}
+	}
+
 	TArray<double> Heights;
 	FCollisionQueryParams Params(TEXT("OzAlignPhotoTiles"), true);
-	for (FRailEdgeId EdgeId = FirstEdge; EdgeId < EndEdge; ++EdgeId)
 	{
-		const TArray<FVector>& Line = Graph->GetEdge(EdgeId).Centreline;
-		for (int32 Index = 0; Index < Line.Num(); Index += 3)
+		for (const FVector2D& At : Samples)
 		{
-			const FVector2D At(Line[Index]);
-			if (At.Size() > NearStationMetres)
-			{
-				continue;
-			}
 			const FVector Top = OzRail::SimToUnreal(FVector(At, 300.0));
 			const FVector Bottom = OzRail::SimToUnreal(FVector(At, -300.0));
 			TArray<FHitResult> Hits;
@@ -363,8 +423,24 @@ void AOzRailRouteTrack::AddScenery()
 		}
 	}
 
+	// The area scenery.json covers. With photo tiles they are cut away inside it (add_photo_tiles.py),
+	// so the ground fills exactly that; without, the ground runs well past the track.
+	SceneryJson = LoadJson(Route, TEXT("scenery.json"));
+	SceneryBounds = FBox2D(ForceInit);
+	const TArray<TSharedPtr<FJsonValue>>* Bounds = nullptr;
+	if (SceneryJson.IsValid() && SceneryJson->TryGetArrayField(TEXT("bounds"), Bounds) && Bounds->Num() == 4)
+	{
+		SceneryBounds += FVector2D((*Bounds)[0]->AsNumber(), (*Bounds)[1]->AsNumber());
+		SceneryBounds += FVector2D((*Bounds)[2]->AsNumber(), (*Bounds)[3]->AsNumber());
+	}
+	bCorridorOnly = bPhotoTiles && !SceneryBounds.bIsValid;
+
 	// Road level, just under rail top, so street track shows only its railheads.
-	if (bGroundPlane && !bPhotoTiles && TrackBounds.bIsValid)
+	if (bGroundPlane && bPhotoTiles && SceneryBounds.bIsValid)
+	{
+		SetGround(SceneryBounds.GetCenter(), SceneryBounds.GetSize(), RailTopMetres - 0.01);
+	}
+	else if (bGroundPlane && !bPhotoTiles && TrackBounds.bIsValid)
 	{
 		const FVector2D Margin(300.0, 300.0);
 		SetGround(TrackBounds.GetCenter(), TrackBounds.GetSize() + 2.0 * Margin, RailTopMetres - 0.01);
@@ -381,14 +457,14 @@ void AOzRailRouteTrack::BuildScenery()
 	const double Start = FPlatformTime::Seconds();
 
 	OzRail::Scenery::FInputs Inputs;
-	Inputs.Scenery = LoadJson(Route, TEXT("scenery.json"));
+	Inputs.Scenery = SceneryJson;
 	Inputs.Platforms = GetPlatforms();
 	Inputs.Graph = GetGraph();
 	Inputs.FirstEdge = FirstEdge;
 	Inputs.EndEdge = EndEdge;
 	Inputs.VisualTracks = VisualTracks;
 	Inputs.BufferStops = BufferStopNodes;
-	Inputs.bCorridorOnly = bPhotoTiles;
+	Inputs.bCorridorOnly = bCorridorOnly;
 
 	FOzMeshBuilder Solid;
 	FOzMeshBuilder Detail;
@@ -438,7 +514,7 @@ void AOzRailRouteTrack::BuildScenery()
 	DetailScenery = MakeMesh(TEXT("DetailScenery"), Detail, false);
 
 	UE_LOG(LogOzRail, Log, TEXT("%s: scenery %s, %d + %d triangles in %.0f ms"), *GetName(),
-		bPhotoTiles ? TEXT("for the corridor only (photo tiles in the map)") : (Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)")),
+		bCorridorOnly ? TEXT("for the corridor only (photo tiles in the map)") : (Inputs.Scenery.IsValid() ? TEXT("from scenery.json") : TEXT("(stations and overhead only)")),
 		Solid.Num(), Detail.Num(),
 		(FPlatformTime::Seconds() - Start) * 1000.0);
 }

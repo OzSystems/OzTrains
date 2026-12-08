@@ -202,6 +202,25 @@ def build_instance(name, master, asset, tile, reference, hue, tint=(1.0, 1.0, 1.
     assets.save_asset(path)
 
 
+def build_glass():
+    """M_OzGlass: window glass. Its colour from the vertex colour, smooth so Lumen reflects the sky and street in it."""
+    path = f"{DEST}/M_OzGlass"
+    writable(path)
+    if assets.does_asset_exist(path):
+        assets.delete_asset(path)
+    material = tools.create_asset("M_OzGlass", DEST, unreal.Material, unreal.MaterialFactoryNew())
+    material.set_editor_property("two_sided", True)
+    colour = mel.create_material_expression(material, unreal.MaterialExpressionVertexColor, -600, 0)
+    mel.connect_material_property(colour, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    for value, prop, y in ((0.04, unreal.MaterialProperty.MP_ROUGHNESS, 200), (0.9, unreal.MaterialProperty.MP_SPECULAR, 300),
+                           (0.15, unreal.MaterialProperty.MP_METALLIC, 400)):
+        node = mel.create_material_expression(material, unreal.MaterialExpressionConstant, -400, y)
+        node.set_editor_property("r", value)
+        mel.connect_material_property(node, "", prop)
+    mel.recompile_material(material)
+    assets.save_asset(path)
+
+
 for surface, (asset, _tile, _ref, _hue) in SURFACES.items():
     for kind, name in (("diff", "Colour"), ("nor_gl", "Normal"), ("arm", "Packed")):
         import_texture(asset, kind, f"T_{asset}_{name}")
@@ -212,4 +231,5 @@ for surface, (asset, tile, reference, hue) in SURFACES.items():
 for name, (surface, tint) in PLAIN.items():
     asset, tile, _reference, _hue = SURFACES[surface]
     build_instance(name, master, asset, tile, 1.0, 0.0, tint)
-unreal.log(f"Built {len(SURFACES) + len(PLAIN)} surface materials in {DEST}")
+build_glass()
+unreal.log(f"Built {len(SURFACES) + len(PLAIN) + 1} surface materials in {DEST}")

@@ -4,8 +4,10 @@
 
 Writes Data/Raw/glink/osm/burleigh_heads_surroundings.json: roads and paths,
 buildings, parks and other ground cover, trees, the coastline, and street and
-platform furniture, within about 700 m of the station, as Overpass returned
-them. build_glink.py turns it into Data/Processed/glink/scenery.json. Record
+platform furniture, along the whole line this route covers (from the
+terminus south of Burleigh Heads to where the extract stops, about 2 km
+north) with a few hundred metres either side, as Overpass returned them.
+build_glink_scenery.py turns it into Data/Processed/glink/scenery.json. Record
 the download in Data/SOURCES.md. OpenStreetMap data is under the ODbL:
 "(c) OpenStreetMap contributors".
 """
@@ -20,11 +22,12 @@ from datetime import datetime, timezone
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 OUTPUT = os.path.join(ROOT, "Data", "Raw", "glink", "osm", "burleigh_heads_surroundings.json")
 
-# South, west, north, east: about 700 m around the station (-28.08988, 153.45303).
-BBOX = (-28.0962, 153.4459, -28.0836, 153.4602)
+# South, west, north, east: the line from the terminus to 300 m past the north end
+# of the route's track (build_glink.py's NORTH_LIMIT), with 300 m or more each side.
+BBOX = (-28.0962, 153.4410, -28.0705, 153.4602)
 
 QUERY = """
-[out:json][timeout:90];
+[out:json][timeout:180];
 (
   way["highway"]["highway"!~"^(proposed|construction|abandoned)$"]({b});
   way["building"]({b});
@@ -59,7 +62,7 @@ def main():
             with urllib.request.urlopen(request, timeout=180) as response:
                 data = json.load(response)
             break
-        except Exception as error:  # Try the next mirror.
+        except Exception as error:  # Try the next mirror (Overpass answers busy with an HTML page).
             last_error = error
     else:
         sys.exit(f"Overpass failed: {last_error}")

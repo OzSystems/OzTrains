@@ -15,8 +15,12 @@ Adds to /Game/OzTrains/Routes/GLink/L_BurleighHeads:
   ion (asset 2275207), using the project's default ion token: connect to
   Cesium ion once in the editor's Cesium panel to create it.
 
-Run again to replace them. The route track sees the tileset and builds only
-the railway corridor around it.
+Inside the area our own scenery covers (scenery.json's bounds) the game hides
+the tiles (AOzRailRouteTrack::HideTilesOverScenery): our modelled world near
+the line, the real place beyond it. (Cesium's own polygon clipping did not take
+effect on these tiles in game, so it is not used.)
+
+Run again to replace them.
 """
 
 import json
@@ -27,9 +31,11 @@ import unreal
 MAP = "/Game/OzTrains/Routes/GLink/L_BurleighHeads"
 GOOGLE_PHOTOREALISTIC_ION_ASSET = 2275207
 
-# Ellipsoid height of the road at the station, roughly: a few metres above sea
-# level plus about 40 m of geoid. The game fine-tunes it against the tiles.
-FIRST_GUESS_HEIGHT = 43.0
+# Ellipsoid height that puts the tiles' ground, just outside our scenery, at rail
+# top: what the game measured (AOzRailRouteTrack::AlignPhotoTiles logs it). Setting
+# it here means the game rarely has to move the georeference, which makes Cesium
+# rebuild the tiles.
+FIRST_GUESS_HEIGHT = 44.4
 
 root = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
 route = json.load(open(os.path.join(root, "Data", "Processed", "glink", "route.json"), encoding="utf-8"))
@@ -41,7 +47,7 @@ if not hasattr(unreal, "CesiumGeoreference"):
 unreal.EditorLoadingAndSavingUtils.load_map(MAP)
 actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
 for actor in actors.get_all_level_actors():
-    if isinstance(actor, (unreal.CesiumGeoreference, unreal.Cesium3DTileset)):
+    if isinstance(actor, (unreal.CesiumGeoreference, unreal.Cesium3DTileset, unreal.CesiumCartographicPolygon)):
         actors.destroy_actor(actor)
 
 

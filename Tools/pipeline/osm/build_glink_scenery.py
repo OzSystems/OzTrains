@@ -13,6 +13,9 @@ writes what the game draws around the track:
 - shelters: roofed shelters, the station's canopy among them.
 - trees, furniture (benches, bins, ticket validators...) and barriers.
 - sea: the water east of the coastline, as an outline with triangles.
+- bounds: [west, south, east, north], the area the scenery covers (the
+  download's box, 20 m in from its edges). With photo tiles in the map the
+  tiles are cut away inside it and the ground plane fills it.
 
 Coordinates are metres from the origin on the local east-north plane, as
 everywhere else in the route (common/enu.py). Outlines run anticlockwise seen from above; triangles index them.
@@ -157,13 +160,17 @@ def main():
             item["on"] = "sidewalk"
 
     sea = _sea(coastline, raw["oztrains"]["bbox"], local)
+    south, west, north, east = raw["oztrains"]["bbox"]
+    x0, y0 = local(south, west)
+    x1, y1 = local(north, east)
+    bounds = [round(x0 + 20.0, 1), round(y0 + 20.0, 1), round(x1 - 20.0, 1), round(y1 - 20.0, 1)]
 
     scenery = {
         "source": "OpenStreetMap, (c) OpenStreetMap contributors, ODbL. See route.json and Data/SOURCES.md.",
         "downloaded": raw["oztrains"]["downloaded"],
         "frame": route["frame"],
         "roads": roads, "paths": paths, "areas": areas, "buildings": buildings, "shelters": shelters,
-        "barriers": barriers, "trees": trees, "furniture": furniture, "sea": sea,
+        "barriers": barriers, "trees": trees, "furniture": furniture, "sea": sea, "bounds": bounds,
     }
     with open(os.path.join(OUT, "scenery.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(scenery, f, separators=(",", ":"))
