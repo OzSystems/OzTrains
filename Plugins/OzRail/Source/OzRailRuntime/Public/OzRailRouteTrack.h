@@ -99,6 +99,8 @@ private:
 	void AlignPhotoTiles();
 	FTimerHandle AlignTimer;
 	int32 AlignAttempts = 0;
+	int32 AlignSteady = 0;
+	double AlignFirstHeight = TNumericLimits<double>::Lowest();
 
 	/** route.json's origin, in degrees. */
 	double OriginLatitude = 0.0;

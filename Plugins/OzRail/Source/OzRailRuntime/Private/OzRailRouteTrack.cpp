@@ -70,9 +70,14 @@ namespace
 
 void AOzRailRouteTrack::AlignPhotoTiles()
 {
-	constexpr int32 MaxAttempts = 120;
+	constexpr int32 MaxAttempts = 240;
 	constexpr double NearStationMetres = 160.0;
 	constexpr double CloseEnoughMetres = 0.05;
+	constexpr int32 SteadyChecks = 3;
+
+	// The first tiles to arrive are coarse, hundreds of metres out; a reading this far from
+	// the map's first guess is one of those.
+	constexpr double MostPlausibleShift = 120.0;
 
 	if (++AlignAttempts > MaxAttempts)
 	{
@@ -82,19 +87,34 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 	}
 
 	AActor* Georeference = nullptr;
+	AActor* Tileset = nullptr;
 	for (TActorIterator<AActor> It(GetWorld()); It; ++It)
 	{
-		if (IsClassNamed(*It, TEXT("CesiumGeoreference")))
+		if (Georeference == nullptr && IsClassNamed(*It, TEXT("CesiumGeoreference")))
 		{
 			Georeference = *It;
-			break;
+		}
+		if (Tileset == nullptr && IsClassNamed(*It, TEXT("Cesium3DTileset")))
+		{
+			Tileset = *It;
 		}
 	}
 	const FRailGraph* Graph = GetGraph();
-	if (Georeference == nullptr || Graph == nullptr)
+	if (Georeference == nullptr || Tileset == nullptr || Graph == nullptr)
 	{
 		GetWorldTimerManager().ClearTimer(AlignTimer);
 		return;
+	}
+
+	// Measure only once the tiles in view have finished loading at full detail.
+	if (UFunction* GetLoadProgress = Tileset->FindFunction(TEXT("GetLoadProgress")))
+	{
+		struct { float ReturnValue = 0.0f; } Progress;
+		Tileset->ProcessEvent(GetLoadProgress, &Progress);
+		if (Progress.ReturnValue < 99.5f)
+		{
+			return;
+		}
 	}
 
 	// Where the tiles' surface is under the track near the station (the road the rails are set in).
@@ -141,12 +161,24 @@ void AOzRailRouteTrack::AlignPhotoTiles()
 		return;
 	}
 	const double Height = HeightProperty->GetPropertyValue_InContainer(Georeference);
+	if (AlignFirstHeight == TNumericLimits<double>::Lowest())
+	{
+		AlignFirstHeight = Height;
+	}
+	if (FMath::Abs(Height + Shift - AlignFirstHeight) > MostPlausibleShift)
+	{
+		return; // Coarse tiles still; wait for the detailed ones.
+	}
 	if (FMath::Abs(Shift) < CloseEnoughMetres)
 	{
-		UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles lined up: georeference origin height %.2f m (%d samples)"), *GetName(), Height, Heights.Num());
-		GetWorldTimerManager().ClearTimer(AlignTimer);
+		if (++AlignSteady >= SteadyChecks)
+		{
+			UE_LOG(LogOzRail, Log, TEXT("%s: photo tiles lined up: georeference origin height %.2f m (%d samples)"), *GetName(), Height, Heights.Num());
+			GetWorldTimerManager().ClearTimer(AlignTimer);
+		}
 		return;
 	}
+	AlignSteady = 0;
 
 	// The tiles' road is Shift metres above rail top: put the origin that much higher.
 	struct { double NewValue; } Args{ Height + Shift };
