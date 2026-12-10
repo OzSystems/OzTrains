@@ -42,9 +42,11 @@ give the model, its textures, or screenshots of it to AI tools.
 
    It creates `/Game/ThirdParty/GLinkTram/DA_GLinkTram`, which
    `Config/DefaultGame.ini` points the tram at: the body with walkable
-   collision and see-through windows (the glass is in the colour textures'
-   alpha), and the passenger doors, which open along the paths in the model's
-   own door animation.
+   collision, cut into its seven sections so it bends through curves (the ends
+   and the two short modules ride on bogies, the others hang between them); the
+   window panes in our own glass (`M_OzTramGlass`) with the body open behind
+   them; and the passenger doors, which open along the paths in the model's own
+   door animation.
 4. The detailed cab controls on its desk are ours (in the repo):
    `Tools/scripts/blender/make_cab_controls.py` builds them in the model's own
    frame, on its desk's surfaces, and `Tools/scripts/import_cab_controls.py`

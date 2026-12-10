@@ -116,6 +116,7 @@ def main():
     if heightmap is not None:
         densify(nodes, edges, 5.0)  # so the rails can follow the ground between points
     apply_heights(nodes, edges, heightmap)
+    smooth_heights(nodes, edges)
 
     # Line ends that are not where this extract cuts the line off: buffer stops.
     degree = defaultdict(int)
@@ -410,6 +411,60 @@ def apply_heights(nodes, edges, heightmap, reach=8.0):
                 position = nodes[node_id]["position"]
                 position[2] = ground(position[0], position[1], direction_at(line, i))
                 node_set.add(node_id)
+
+
+def smooth_heights(nodes, edges, sigma=12.0, passes=3):
+    """Eases the track's height profile into long, gentle vertical curves.
+
+    The ground under the rails, even averaged over 8 m, still bends every few
+    metres, and a 45 m tram riding it pitches at every bend. Each line's heights
+    are smoothed along its length (a Gaussian sigma metres wide); junctions and
+    ends stay where they are, with the points either side easing into them, so
+    lines meeting at a junction still meet. Node heights are first set to the
+    mean of what their lines' points around them say, so no line kinks into one.
+    """
+    def line_of(edge):
+        return [nodes[edge["start"]]["position"]] + edge["points"] + [nodes[edge["end"]]["position"]]
+
+    # Junction heights: the mean of the heights of the points within 10 m on every line meeting there.
+    near = {}
+    for edge in edges:
+        line = line_of(edge)
+        for node_id, start in ((edge["start"], 0), (edge["end"], len(line) - 1)):
+            step = 1 if start == 0 else -1
+            along, i = 0.0, start
+            while 0 <= i < len(line) and along <= 10.0:
+                near.setdefault(node_id, []).append(line[i][2])
+                if 0 <= i + step < len(line):
+                    along += math.hypot(line[i + step][0] - line[i][0], line[i + step][1] - line[i][1])
+                i += step
+    for node_id, heights in near.items():
+        nodes[node_id]["position"][2] = round(sum(heights) / len(heights), 3)
+
+    for edge in edges:
+        line = line_of(edge)
+        if len(line) < 3:
+            continue
+        distance = [0.0]
+        for a, b in zip(line, line[1:]):
+            distance.append(distance[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        ends = (line[0][2], line[-1][2])
+        heights = [p[2] for p in line]
+        for _ in range(passes):
+            heights = [sum(math.exp(-0.5 * ((distance[j] - distance[i]) / sigma) ** 2) * heights[j]
+                           for j in range(len(line)) if abs(distance[j] - distance[i]) <= 3 * sigma)
+                       / sum(math.exp(-0.5 * ((distance[j] - distance[i]) / sigma) ** 2)
+                             for j in range(len(line)) if abs(distance[j] - distance[i]) <= 3 * sigma)
+                       for i in range(len(line))]
+        # Then ease each end into its junction's height over ease metres (a cosine blend), so the
+        # line meets the junction without a kink in the last piece.
+        length = distance[-1]
+        ease = min(25.0, 0.5 * length)
+        start_offset = ends[0] - heights[0]
+        end_offset = ends[1] - heights[-1]
+        for i in range(1, len(line) - 1):
+            blend = lambda d: 0.5 * (1.0 + math.cos(math.pi * min(d / ease, 1.0)))
+            line[i][2] = round(heights[i] + start_offset * blend(distance[i]) + end_offset * blend(length - distance[i]), 3)
 
 
 def _maxspeed(text):

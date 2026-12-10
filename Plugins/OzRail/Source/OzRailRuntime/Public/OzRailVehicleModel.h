@@ -59,6 +59,28 @@ struct OZRAILRUNTIME_API FOzRailDoorLeafModel
  * import script from the vehicle's source model, so the asset itself lives
  * beside that model's other imported assets.
  */
+/**
+ * One section of an articulated vehicle (a G:link has seven): its own mesh, in
+ * the body's space like the body, and the bogie under it if it has one. Sections
+ * with a bogie follow the track at it; those without hang between their
+ * neighbours on the joints, so the vehicle bends through curves.
+ */
+USTRUCT(BlueprintType)
+struct OZRAILRUNTIME_API FOzRailSectionModel
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
+	TSoftObjectPtr<UStaticMesh> Mesh;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
+	bool bHasBogie = false;
+
+	/** The bogie's centre, in the body's space (cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
+	FVector Bogie = FVector::ZeroVector;
+};
+
 UCLASS(BlueprintType)
 class OZRAILRUNTIME_API UOzRailVehicleModel : public UDataAsset
 {
@@ -78,4 +100,11 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
 	TArray<TSoftObjectPtr<UStaticMesh>> Fittings;
+
+	/**
+	 * The body again, cut into its sections, for a vehicle that bends. Empty: the
+	 * body is one rigid piece. When set, Body is kept only to size and fit the model.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Model")
+	TArray<FOzRailSectionModel> Sections;
 };

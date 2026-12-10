@@ -346,7 +346,8 @@ void AOzTrainsCharacter::ApplySeat()
 		GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		bUseControllerRotationYaw = false;
 
-		AttachToActor(Train.Get(), FAttachmentTransformRules::KeepWorldTransform);
+		// On the cab's own section, which swings on curves apart from the rest of the vehicle.
+		AttachToComponent(Train->GetSeatParent(Seat), FAttachmentTransformRules::KeepWorldTransform);
 		SetActorRelativeTransform(FTransform(FRotator::ZeroRotator, SeatedRelativeLocation()));
 
 		// Look straight ahead out of the cab.

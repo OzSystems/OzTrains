@@ -1,5 +1,7 @@
 #include "OzRailTrainActor.h"
 
+#include "OzRailVehicleModel.h"
+
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
@@ -12,6 +14,7 @@
 #include "OzRailCoordinates.h"
 #include "OzRailLog.h"
 #include "OzRailTrainSounds.h"
+#include "Track/RailGraph.h"
 #include "OzRailWorldSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -203,7 +206,8 @@ int32 AOzRailTrainActor::FindFreeSeatNear(const FVector& WorldLocation, double M
 		{
 			continue;
 		}
-		const double Distance = FVector::Dist(GetSeatEyeTransform(Seat).GetLocation(), Local);
+		const FVector Eye = GetSeatParent(Seat)->GetComponentTransform().TransformPosition(GetSeatEyeTransform(Seat).GetLocation());
+		const double Distance = FVector::Dist(Eye, WorldLocation);
 		if (Distance <= BestDistance)
 		{
 			Best = Seat;
@@ -315,9 +319,182 @@ void AOzRailTrainActor::UpdateTransform()
 
 	const FRailGraph& Graph = Rail->GetSim().GetGraph();
 	const FVector Centre = Graph.Locate(DisplayState.Position);
-	const FVector Forward = Graph.Tangent(DisplayState.Position) * DisplayState.Facing;
 
+	// Turned along a long chord (about where the outer bogies are), not the track piece under
+	// the middle: the track is a chain of short straight pieces, and following each one in turn
+	// tipped and swung the whole vehicle at every joint between them.
+	const auto TrackAt = [&Graph, this](double Metres)
+	{
+		FRailPosition Position = DisplayState.Position;
+		int8 Facing = DisplayState.Facing;
+		Graph.Move(Position, Facing, Metres);
+		return Graph.Locate(Position);
+	};
+	const FVector Chord = TrackAt(15.0) - TrackAt(-15.0);
+	const FVector Forward = Chord.SizeSquared() > 1.0 ? Chord.GetSafeNormal() : Graph.Tangent(DisplayState.Position) * DisplayState.Facing;
 	SetActorLocationAndRotation(OzRail::SimToUnreal(Centre), OzRail::SimDirectionToUnreal(Forward).Rotation());
+
+	if (Sections.Num() > 0)
+	{
+		PoseSections(Graph);
+	}
+}
+
+void AOzRailTrainActor::PoseSections(const FRailGraph& Graph)
+{
+	const auto TrackAt = [&Graph, this](double Metres)
+	{
+		FRailPosition Position = DisplayState.Position;
+		int8 Facing = DisplayState.Facing;
+		Graph.Move(Position, Facing, Metres);
+		return Graph.Locate(Position);
+	};
+
+	// A pose places a section's pivot so its point ActorX metres along the vehicle sits at Where,
+	// facing Along: the pivot is in this actor's space when the vehicle is straight.
+	const auto Pose = [](double ActorX, const FVector& Where, const FVector& Along)
+	{
+		return FTransform(FVector(-ActorX * 100.0, 0.0, 0.0)) * FTransform(Along.Rotation(), Where);
+	};
+
+	TArray<FTransform> Poses;
+	TArray<bool> Placed;
+	Poses.SetNum(Sections.Num());
+	Placed.Init(false, Sections.Num());
+
+	// Sections on a bogie follow the track there, along a 3 m chord through it.
+	for (int32 Index = 0; Index < Sections.Num(); ++Index)
+	{
+		const FSection& Section = Sections[Index];
+		if (Section.bBogie)
+		{
+			const FVector At = TrackAt(Section.Bogie);
+			const FVector Along = TrackAt(Section.Bogie + 1.5) - TrackAt(Section.Bogie - 1.5);
+			Poses[Index] = Pose(Section.Bogie, OzRail::SimToUnreal(At), OzRail::SimDirectionToUnreal(Along.GetSafeNormal()));
+			Placed[Index] = true;
+		}
+	}
+
+	// The rest hang between their neighbours, from the joint on each side.
+	for (int32 Index = 1; Index + 1 < Sections.Num(); ++Index)
+	{
+		if (!Placed[Index] && Placed[Index - 1] && Placed[Index + 1])
+		{
+			const FSection& Section = Sections[Index];
+			const FVector Back = Poses[Index - 1].TransformPosition(FVector(Section.JointBack * 100.0, 0.0, 0.0));
+			const FVector Front = Poses[Index + 1].TransformPosition(FVector(Section.JointFront * 100.0, 0.0, 0.0));
+			Poses[Index] = Pose(0.5 * (Section.JointBack + Section.JointFront), 0.5 * (Back + Front), (Front - Back).GetSafeNormal());
+			Placed[Index] = true;
+		}
+	}
+
+	double Furthest = 0.0;
+	for (int32 Index = 0; Index < Sections.Num(); ++Index)
+	{
+		SectionPivots[Index]->SetWorldTransform(Placed[Index] ? Poses[Index] : GetActorTransform());
+		Furthest = FMath::Max(Furthest, FVector::Dist(SectionPivots[Index]->GetComponentLocation(), GetActorLocation()));
+	}
+	// Once: how far the sections sit from the straight vehicle where it starts (centimetres:
+	// small on straight track; metres would mean a section is posed the wrong way round).
+	if (!bLoggedSectionPose)
+	{
+		bLoggedSectionPose = true;
+		UE_LOG(LogOzRail, Log, TEXT("%s: sections posed on the track, furthest %.1f cm from the straight body"), *GetName(), Furthest);
+	}
+}
+
+void AOzRailTrainActor::BuildSections(const UOzRailVehicleModel& LoadedModel)
+{
+	const FTransform BodyRelative = Body->GetRelativeTransform();
+	struct FBuilt { FSection Section; USceneComponent* Pivot; UStaticMeshComponent* Mesh; };
+	TArray<FBuilt> Built;
+	for (const FOzRailSectionModel& SectionModel : LoadedModel.Sections)
+	{
+		UStaticMesh* SectionMesh = SectionModel.Mesh.LoadSynchronous();
+		if (SectionMesh == nullptr)
+		{
+			continue;
+		}
+		USceneComponent* Pivot = NewObject<USceneComponent>(this);
+		Pivot->SetupAttachment(RootComponent);
+		Pivot->RegisterComponent();
+
+		// The same placing in its pivot as the whole body has in the actor, so the section
+		// sits exactly where it does in the body while the vehicle is straight.
+		UStaticMeshComponent* Part = NewObject<UStaticMeshComponent>(this);
+		Part->SetupAttachment(Pivot);
+		Part->SetStaticMesh(SectionMesh);
+		Part->SetRelativeTransform(BodyRelative);
+		Part->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
+		Part->bAffectDistanceFieldLighting = false;
+		Part->RegisterComponent();
+
+		const FBox Box = SectionMesh->GetBoundingBox().TransformBy(BodyRelative);
+		FSection Section;
+		Section.Min = Box.Min.X / 100.0;
+		Section.Max = Box.Max.X / 100.0;
+		Section.bBogie = SectionModel.bHasBogie;
+		Section.Bogie = BodyRelative.TransformPosition(SectionModel.Bogie).X / 100.0;
+		Built.Add({ Section, Pivot, Part });
+	}
+	Built.Sort([](const FBuilt& A, const FBuilt& B) { return A.Section.Min + A.Section.Max < B.Section.Min + B.Section.Max; });
+
+	Sections.Reset();
+	SectionPivots.Reset();
+	SectionMeshes.Reset();
+	for (const FBuilt& Item : Built)
+	{
+		Sections.Add(Item.Section);
+		SectionPivots.Add(Item.Pivot);
+		SectionMeshes.Add(Item.Mesh);
+	}
+	// Joints: halfway through the overlap (the bellows) between neighbours.
+	for (int32 Index = 0; Index + 1 < Sections.Num(); ++Index)
+	{
+		const double Joint = 0.5 * (Sections[Index].Max + Sections[Index + 1].Min);
+		Sections[Index].JointFront = Joint;
+		Sections[Index + 1].JointBack = Joint;
+	}
+	if (Sections.Num() > 0)
+	{
+		// The whole body stays only to size the model; the sections are what is seen and walked in.
+		Body->SetVisibility(false);
+		Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		int32 Bogies = 0;
+		for (const FSection& Section : Sections)
+		{
+			Bogies += Section.bBogie ? 1 : 0;
+		}
+		UE_LOG(LogOzRail, Log, TEXT("%s: %d sections, %d on bogies"), *GetName(), Sections.Num(), Bogies);
+	}
+}
+
+USceneComponent* AOzRailTrainActor::PartAt(double ActorX) const
+{
+	int32 Best = INDEX_NONE;
+	double BestDistance = TNumericLimits<double>::Max();
+	for (int32 Index = 0; Index < Sections.Num(); ++Index)
+	{
+		const FSection& Section = Sections[Index];
+		const double Distance = ActorX < Section.Min ? Section.Min - ActorX : (ActorX > Section.Max ? ActorX - Section.Max : 0.0);
+		if (Distance < BestDistance)
+		{
+			Best = Index;
+			BestDistance = Distance;
+		}
+	}
+	return Best != INDEX_NONE ? static_cast<USceneComponent*>(SectionMeshes[Best]) : static_cast<USceneComponent*>(Body);
+}
+
+USceneComponent* AOzRailTrainActor::GetSeatParent(int32 Seat) const
+{
+	if (Sections.Num() == 0)
+	{
+		return GetRootComponent();
+	}
+	// The section mesh's parent: its pivot, which is in this actor's space while straight.
+	const USceneComponent* Part = PartAt(DriverEyeMetres.X);
+	return Part != nullptr && Part->GetAttachParent() != nullptr ? Part->GetAttachParent() : GetRootComponent();
 }
 
 void AOzRailTrainActor::ApplyModel()
@@ -396,13 +573,16 @@ void AOzRailTrainActor::ApplyModel()
 	Body->SetRelativeScale3D(FVector(Scale));
 	Body->SetRelativeLocation(FVector(-Centre.X, -Centre.Y, RailTop * 100.0 - Bottom));
 
-	// Fittings are modelled in the body's space too: attached with no offset of their own.
+	BuildSections(*LoadedModel);
+
+	// Fittings are modelled in the body's space too: attached with no offset of their own,
+	// to the section they are in.
 	for (const TSoftObjectPtr<UStaticMesh>& Fitting : LoadedModel->Fittings)
 	{
 		if (UStaticMesh* FittingMesh = Fitting.LoadSynchronous())
 		{
 			UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
-			Component->SetupAttachment(Body);
+			Component->SetupAttachment(PartAt(Body->GetRelativeTransform().TransformPosition(FittingMesh->GetBoundingBox().GetCenter()).X / 100.0));
 			Component->SetStaticMesh(FittingMesh);
 			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Component->bAffectDistanceFieldLighting = false;
@@ -421,7 +601,7 @@ void AOzRailTrainActor::ApplyModel()
 		}
 
 		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
-		Component->SetupAttachment(Body);
+		Component->SetupAttachment(PartAt(Body->GetRelativeTransform().TransformPosition(LeafMesh->GetBoundingBox().GetCenter()).X / 100.0));
 		Component->SetStaticMesh(LeafMesh);
 		Component->SetCollisionProfileName(UCollisionProfile::BlockAllDynamic_ProfileName);
 		Component->bAffectDistanceFieldLighting = false;

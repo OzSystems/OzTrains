@@ -13,7 +13,7 @@ $script = Join-Path $PSScriptRoot "import_flexity2.py"
 $editor = Join-Path $Engine "Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 
 $env:OZ_TRAM = $Tram
-foreach ($stage in "body", "doors") {
+foreach ($stage in "body", "doors", "sections") {
     Write-Host "Importing: $stage"
     $env:OZ_IMPORT_STAGE = $stage
     & $editor $project -run=pythonscript "-script=$script" -EnablePlugins=PythonScriptPlugin -unattended -nopause -nosplash | Out-Null

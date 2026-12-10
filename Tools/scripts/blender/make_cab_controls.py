@@ -20,7 +20,8 @@ rail top.
 - the shelf under the windscreen at 1.24 m: the radio;
 - the footrest at 0.75 m: the dead-man pedal.
 
-The rear cab gets the same, turned half a turn.
+The rear cab gets the same, turned half a turn. Each cab's controls are one object
+(CabControlsFront, CabControlsRear), so each rides on its own section.
 """
 
 import math
@@ -194,6 +195,22 @@ for o in forward:
     twin.name = o.name + "Rear"
     scene.collection.objects.link(twin)
     twin.matrix_world = Matrix.Rotation(math.pi, 4, "Z") @ o.matrix_world
+
+# One object per cab, so each can ride on its own end section of the bending tram.
+def join(objects, name):
+    for o in objects:
+        bpy.context.view_layer.objects.active = o
+        for mod in list(o.modifiers):
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+    with bpy.context.temp_override(active_object=objects[0], selected_editable_objects=objects, selected_objects=objects):
+        bpy.ops.object.join()
+    objects[0].name = name
+    objects[0].data.name = name
+
+
+rear = [o for o in scene.objects if o.type == "MESH" and o.name.endswith("Rear")]
+join(forward, "CabControlsFront")
+join(rear, "CabControlsRear")
 
 os.makedirs(OUT_DIR, exist_ok=True)
 bpy.ops.object.select_all(action="SELECT")

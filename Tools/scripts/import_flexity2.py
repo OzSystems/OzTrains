@@ -675,9 +675,9 @@ def see_through_windows(body):
     The G:link model's windows are painted in the same texture as the body, with
     the glass in the alpha channel. Interchange imports those materials opaque, so
     the windows came out solid (and the driver could not see out). Each such
-    material becomes masked, its opacity mask the texture's alpha dithered over
-    time, so the glass reads as lightly tinted and see-through while the body
-    stays opaque, casts shadows and keeps its shading.
+    material becomes masked by that alpha, a clean cut: where the texture is
+    glass the body is open, and the panes (glink_glass, see glass_material) fill
+    it with real glass. The body stays opaque, casts shadows and keeps its shading.
     """
     library = unreal.MaterialEditingLibrary
     for slot in body.static_materials:
@@ -689,11 +689,7 @@ def see_through_windows(body):
                    if t.get_editor_property("texture") and "opacity" in t.get_editor_property("texture").get_name().lower()]
         if not samples:
             continue
-        dither = library.create_material_expression(material, unreal.MaterialExpressionMaterialFunctionCall, -300, 600)
-        dither.set_editor_property("material_function", unreal.load_asset("/Engine/Functions/Engine_MaterialFunctions02/Utility/DitherTemporalAA"))
-        if not library.connect_material_expressions(samples[0], "A", dither, "Alpha Threshold"):
-            library.connect_material_expressions(samples[0], "A", dither, "")
-        library.connect_material_property(dither, "", unreal.MaterialProperty.MP_OPACITY_MASK)
+        library.connect_material_property(samples[0], "A", unreal.MaterialProperty.MP_OPACITY_MASK)
         material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MASKED)
         material.set_editor_property("opacity_mask_clip_value", 0.5)
         library.recompile_material(material)
@@ -701,12 +697,60 @@ def see_through_windows(body):
         unreal.log(f"{slot.material_slot_name}: windows see-through (masked from {samples[0].get_editor_property('texture').get_name()} alpha)")
 
 
+GLASS = "/Game/OzTrains/RollingStock/Materials/M_OzTramGlass"
+GLASS_SLOT = "glink_glass"
+
+
+def glass_material():
+    """Tram window glass: translucent, faintly tinted, smooth and reflective, seen from both sides."""
+    if unreal.EditorAssetLibrary.does_asset_exist(GLASS):
+        return unreal.load_asset(GLASS)
+    library = unreal.MaterialEditingLibrary
+    folder, name = GLASS.rsplit("/", 1)
+    material = unreal.AssetToolsHelpers.get_asset_tools().create_asset(name, folder, unreal.Material, unreal.MaterialFactoryNew())
+    material.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    material.set_editor_property("two_sided", True)
+    _set(material, "translucency_lighting_mode", unreal.TranslucencyLightingMode.TLM_SURFACE)
+
+    def constant(value, x, y):
+        node = library.create_material_expression(material, unreal.MaterialExpressionConstant, x, y)
+        node.set_editor_property("r", value)
+        return node
+
+    tint = library.create_material_expression(material, unreal.MaterialExpressionConstant3Vector, -400, -100)
+    tint.set_editor_property("constant", unreal.LinearColor(0.025, 0.035, 0.035, 1.0))
+    library.connect_material_property(tint, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    library.connect_material_property(constant(0.0, -400, 50), "", unreal.MaterialProperty.MP_METALLIC)
+    library.connect_material_property(constant(0.7, -400, 150), "", unreal.MaterialProperty.MP_SPECULAR)
+    library.connect_material_property(constant(0.04, -400, 250), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    library.connect_material_property(constant(0.18, -400, 350), "", unreal.MaterialProperty.MP_OPACITY)
+    library.recompile_material(material)
+    unreal.EditorAssetLibrary.save_loaded_asset(material)
+    return material
+
+
+def glaze(mesh):
+    """Puts the glass material on every pane slot."""
+    for index, slot in enumerate(mesh.static_materials):
+        if str(slot.material_slot_name) == GLASS_SLOT:
+            mesh.set_material(index, glass_material())
+
+
 def use_body_materials(mesh):
     """Door meshes are imported without materials; give them the body's, by slot name."""
+    # The body's own material for each slot, by name: what it ended up with after fixing.
+    body = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{MESH_NAME}")
+    by_slot = {str(s.material_slot_name): s.material_interface for s in body.static_materials} if body else {}
     for index, slot in enumerate(mesh.static_materials):
+        if str(slot.material_slot_name) == GLASS_SLOT:
+            mesh.set_material(index, glass_material())
+            continue
+        if isinstance(by_slot.get(str(slot.material_slot_name)), unreal.MaterialInterface):
+            mesh.set_material(index, by_slot[str(slot.material_slot_name)])
+            continue
         material = (unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{slot.material_slot_name}_Opaque")
                     or unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{slot.material_slot_name}"))
-        if material is not None:
+        if isinstance(material, unreal.MaterialInterface):
             mesh.set_material(index, material)
         else:
             unreal.log_warning(f"{mesh.get_name()}: no body material named {slot.material_slot_name}")
@@ -767,6 +811,9 @@ def import_body(source, gltf, leaves):
         body_source = write_variant(gltf, all_meshes - door_meshes, "body.gltf")
         write_variant(gltf, door_meshes, "doors.gltf")
 
+    if gltf is not None and section_nodes(gltf):
+        write_variant(gltf, set(section_nodes(gltf)), "sections.gltf")
+
     meshes = import_meshes(body_source, DESTINATION, combine=True)
     meshes.sort(key=_size, reverse=True)
     if len(meshes) > 1:
@@ -779,15 +826,16 @@ def import_body(source, gltf, leaves):
     remove_excluded_geometry(body)
     fix_materials(body)
     see_through_windows(body)
+    glaze(body)
     walkable(body)
 
     # The model asset, body only; the doors stage adds the doors.
     model = unreal.AssetToolsHelpers.get_asset_tools().create_asset(MODEL_NAME, DESTINATION, unreal.OzRailVehicleModel, unreal.DataAssetFactory())
     model.set_editor_property("body", body)
     # The G:link's detailed cab controls, modelled in this model's frame (import_cab_controls.py).
-    controls = "/Game/OzTrains/RollingStock/GLinkCab/SM_GLinkCabControls"
-    if TRAM == "GLinkTram" and unreal.EditorAssetLibrary.does_asset_exist(controls):
-        model.set_editor_property("fittings", [unreal.load_asset(controls)])
+    controls = [f"/Game/OzTrains/RollingStock/GLinkCab/SM_GLinkCabControls{end}" for end in ("Front", "Rear")]
+    if TRAM == "GLinkTram" and all(unreal.EditorAssetLibrary.does_asset_exist(c) for c in controls):
+        model.set_editor_property("fittings", [unreal.load_asset(c) for c in controls])
     unreal.EditorAssetLibrary.save_directory(DESTINATION)
 
     size = body.get_bounding_box().max - body.get_bounding_box().min
@@ -795,6 +843,53 @@ def import_body(source, gltf, leaves):
     if min(size.x, size.y) > 400.0:
         unreal.log_warning("The body is over 4 m wide: something besides the tram is in it, "
                            "and the tram will not sit centred on the track.")
+
+
+def section_nodes(gltf):
+    """Nodes holding each section's mesh (export_glink_tram.py names them section_0 to section_6)."""
+    return [i for i, n in enumerate(gltf.nodes) if "mesh" in n and n.get("name", "").startswith("section_")]
+
+
+def import_sections(gltf):
+    """Imports the body again one mesh per section, with each section's bogie, for a tram that bends."""
+    nodes = section_nodes(gltf)
+    if not nodes:
+        unreal.log("No sections in the model: it stays one rigid body.")
+        return
+    destination = f"{DESTINATION}/Sections"
+    if unreal.EditorAssetLibrary.does_directory_exist(destination):
+        unreal.EditorAssetLibrary.delete_directory(destination)
+    meshes = import_meshes(os.path.join(SPLIT_DIR, "sections.gltf"), destination, combine=False, with_materials=False)
+    gltf_centres = []
+    for node in nodes:
+        lo, hi = gltf.bounds([node])
+        gltf_centres.append([(lo[k] + hi[k]) / 2 for k in range(3)])
+    matches, to_unreal = match_parts(gltf_centres, [centre_of(m) for m in meshes])
+
+    bogies = {}
+    for i, n in enumerate(gltf.nodes):
+        name = n.get("name", "")
+        if name.startswith("bogie_section_"):
+            bogies[int(name.rsplit("_", 1)[1])] = gltf.world(i)[0]
+
+    sections = []
+    for node, mesh_index in zip(nodes, matches):
+        mesh = meshes[mesh_index]
+        use_body_materials(mesh)
+        walkable(mesh)
+        index = int(gltf.nodes[node]["name"].rsplit("_", 1)[1])
+        entry = unreal.OzRailSectionModel()
+        entry.set_editor_property("mesh", mesh)
+        if index in bogies:
+            entry.set_editor_property("has_bogie", True)
+            entry.set_editor_property("bogie", to_unreal(bogies[index]))
+        sections.append(entry)
+    model = unreal.EditorAssetLibrary.load_asset(f"{DESTINATION}/{MODEL_NAME}")
+    if model is None:
+        raise RuntimeError("Run the body stage first.")
+    model.set_editor_property("sections", sections)
+    unreal.EditorAssetLibrary.save_directory(DESTINATION)
+    unreal.log(f"Imported {len(sections)} sections, {len(bogies)} on bogies")
 
 
 def import_doors(gltf, leaves):
@@ -871,6 +966,9 @@ def main():
     elif stage == "doors":
         if leaves:
             import_doors(gltf, leaves)
+    elif stage == "sections":
+        if gltf is not None:
+            import_sections(gltf)
     else:
         raise RuntimeError(f"Unknown OZ_IMPORT_STAGE {stage}")
 

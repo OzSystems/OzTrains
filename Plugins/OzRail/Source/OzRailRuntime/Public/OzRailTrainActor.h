@@ -83,8 +83,11 @@ public:
 	/** Host only. */
 	void ToggleCabDoor(int32 Door);
 
-	/** Where a seated player's eyes are, relative to this actor. */
+	/** Where a seated player's eyes are, relative to GetSeatParent (this actor's space, with the vehicle straight). */
 	FTransform GetSeatEyeTransform(int32 Seat) const;
+
+	/** What a seated player rides on: the section the seat is in, for a vehicle that bends; else the actor itself. */
+	USceneComponent* GetSeatParent(int32 Seat) const;
 
 	/** Where a player joining the game is put, relative to this actor: in the saloon, behind the cab. */
 	FVector GetBoardingLocation() const;
@@ -170,6 +173,37 @@ private:
 	TArray<FOzRailDoorLeafModel> DoorLeafModels;
 	TArray<ERailSide> DoorLeafSides;
 	TArray<int32> DoorLeafCab;
+
+	/** A section of an articulated body: where it runs along the vehicle, its bogie, its joints. Metres along the actor's X. */
+	struct FSection
+	{
+		double Min = 0.0;
+		double Max = 0.0;
+		bool bBogie = false;
+		double Bogie = 0.0;
+		double JointBack = 0.0;
+		double JointFront = 0.0;
+	};
+
+	/** The sections, back (lowest X) to front, and for each its pivot (posed on the track) and mesh. */
+	TArray<FSection> Sections;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<USceneComponent>> SectionPivots;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> SectionMeshes;
+
+	bool bLoggedSectionPose = false;
+
+	/** Builds the sections from Model (none for a rigid model). */
+	void BuildSections(const class UOzRailVehicleModel& LoadedModel);
+
+	/** The part a piece modelled in the body's space at ActorX (metres) hangs off: its section's mesh, or Body. */
+	USceneComponent* PartAt(double ActorX) const;
+
+	/** Poses each section on the track: bogie sections at their bogies, the others between their neighbours' joints. */
+	void PoseSections(const class FRailGraph& Graph);
 
 	/** Bit per cab door: open. Replicated; each machine swings the door itself. */
 	UPROPERTY(Replicated)
