@@ -137,9 +137,30 @@ void AOzTrainsCharacter::Tick(float DeltaSeconds)
 		BoardOnce();
 	}
 
+	// For testing: -LogPlayer logs, once a second, where the player is in the train's frame,
+	// how they are moving and what they stand on.
+	static const bool bLogPlayer = FParse::Param(FCommandLine::Get(), TEXT("LogPlayer"));
+	if (bLogPlayer && Train.IsValid() && (PlayerLogCountdown -= DeltaSeconds) <= 0.0f)
+	{
+		PlayerLogCountdown = 1.0f;
+		const FVector InTrain = Train->GetActorTransform().InverseTransformPosition(GetActorLocation()) / 100.0;
+		const UPrimitiveComponent* Floor = GetCharacterMovement()->CurrentFloor.HitResult.GetComponent();
+		UE_LOG(LogOzRail, Log, TEXT("Player in train (%.2f, %.2f, %.2f) m, %s on %s, seat %d, train %.1f m/s"),
+			InTrain.X, InTrain.Y, InTrain.Z, *GetCharacterMovement()->GetMovementName(),
+			Floor ? *FString::Printf(TEXT("%s.%s"), *GetNameSafe(Floor->GetOwner()), *Floor->GetName()) : TEXT("nothing"),
+			Seat, Train->GetVehicleState().Speed);
+	}
+
 	APlayerController* PlayerController = Cast<APlayerController>(GetController());
 	if (PlayerController == nullptr || !IsLocallyControlled())
 	{
+		return;
+	}
+
+	static const bool bPlayTest = FParse::Param(FCommandLine::Get(), TEXT("PlayTest"));
+	if (bPlayTest)
+	{
+		RunPlayTest(DeltaSeconds);
 		return;
 	}
 
@@ -232,7 +253,13 @@ void AOzTrainsCharacter::BoardOnce()
 
 	const FTransform TrainTransform = Train->GetActorTransform();
 	const FRotator Facing(0.0, TrainTransform.Rotator().Yaw, 0.0);
-	TeleportTo(TrainTransform.TransformPosition(Train->GetBoardingLocation()), Facing);
+	const FVector Wanted = TrainTransform.TransformPosition(Train->GetBoardingLocation());
+	TeleportTo(Wanted, Facing);
+	// Teleporting into something solid moves the player to the nearest free spot instead.
+	if (FVector::Dist(GetActorLocation(), Wanted) > 30.0)
+	{
+		UE_LOG(LogOzRail, Warning, TEXT("%s: boarding spot was blocked; put %.1f m away from it"), *GetName(), FVector::Dist(GetActorLocation(), Wanted) / 100.0);
+	}
 
 	if (APlayerController* PlayerController = Cast<APlayerController>(GetController()))
 	{
@@ -269,6 +296,91 @@ void AOzTrainsCharacter::BoardOnce()
 			{
 				PlayerController->ClientSetRotation(View);
 			}
+		}
+	}
+}
+
+void AOzTrainsCharacter::RunPlayTest(float DeltaSeconds)
+{
+	if (!Train.IsValid() || !bBoarded)
+	{
+		return;
+	}
+	PlayTestTime += DeltaSeconds;
+	const FOzRailVehicleNetState& State = Train->GetVehicleState();
+	const auto Where = [this]()
+	{
+		const FVector InTrain = Train->GetActorTransform().InverseTransformPosition(GetActorLocation()) / 100.0;
+		return FString::Printf(TEXT("(%.2f, %.2f, %.2f) m in the train"), InTrain.X, InTrain.Y, InTrain.Z);
+	};
+	const auto Step = [this](int32 Index, float At) { return PlayTestStep == Index && PlayTestTime >= At; };
+
+	// Walk towards the cab until the driver's seat is in reach (or 8 s pass).
+	if (PlayTestStep == 0 && PlayTestTime >= 3.0f)
+	{
+		if (GetSeatInReach() == INDEX_NONE && PlayTestTime < 11.0f)
+		{
+			AddMovementInput(Train->GetActorForwardVector(), 1.0f);
+		}
+		else
+		{
+			UE_LOG(LogOzRail, Log, TEXT("PlayTest: walked to %s; driver's seat %s"), *Where(), GetSeatInReach() != INDEX_NONE ? TEXT("in reach") : TEXT("NOT in reach"));
+			ServerToggleSeat();
+			PlayTestStep = 1;
+			PlayTestTime = 0.0f;
+		}
+		return;
+	}
+	if (Step(1, 1.5f))
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: %s; seat %d, driving %s"), *Where(), Seat, IsDriving() ? TEXT("yes") : TEXT("NO"));
+		Reverser = 1;
+		MasterController = 0.0f;
+		SendControlsIfChanged();
+		PlayTestStep = 2;
+	}
+	else if (Step(2, 3.0f))
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: reverser %d; power on"), State.Reverser);
+		MasterController = 0.6f;
+		SendControlsIfChanged();
+		PlayTestStep = 3;
+	}
+	else if (Step(3, 15.0f))
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: running at %.1f m/s (%.0f km/h); braking"), State.Speed, State.Speed * 3.6f);
+		MasterController = -1.0f;
+		SendControlsIfChanged();
+		PlayTestStep = 4;
+	}
+	else if (PlayTestStep == 4 && FMath::Abs(State.Speed) < 0.05f && PlayTestTime > 16.0f)
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: stopped after %.0f s braking; doors left open, bell"), PlayTestTime - 15.0f);
+		bDoorsOpenLeft = true;
+		SendControlsIfChanged();
+		ServerRingBell();
+		PlayTestStep = 5;
+		PlayTestTime = 0.0f;
+	}
+	else if (Step(5, 5.0f))
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: doors left %.2f open; standing up"), State.DoorsLeft);
+		bDoorsOpenLeft = false;
+		SendControlsIfChanged();
+		ServerToggleSeat();
+		PlayTestStep = 6;
+		PlayTestTime = 0.0f;
+	}
+	else if (PlayTestStep == 6 && PlayTestTime >= 1.0f)
+	{
+		if (PlayTestTime < 4.0f)
+		{
+			AddMovementInput(-Train->GetActorForwardVector(), 1.0f);
+		}
+		else
+		{
+			UE_LOG(LogOzRail, Log, TEXT("PlayTest: stood up and walked back to %s, %s; done"), *Where(), *GetCharacterMovement()->GetMovementName());
+			PlayTestStep = 7;
 		}
 	}
 }

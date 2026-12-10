@@ -218,6 +218,13 @@ powershell -File Tools/scripts/play.ps1
 
 `-Map TestOval` plays on the test oval instead.
 
+For testing without the keyboard, `-PlayTest` runs through a player's first
+minute by script and logs each step: walk to the cab, take the driver's seat,
+set the reverser, power away, brake to a stand, open the doors, ring the bell,
+stand up and walk back. `-LogPlayer` logs where the player is in the tram, and
+what they stand on, every second; `-LogCabMotion` logs the cab's heading every
+frame, to measure how smoothly it turns.
+
 In the editor, Play runs it in the viewport; F11 there makes that fill the
 screen.
 

@@ -66,6 +66,16 @@ private:
 	void SendControlsIfChanged();
 	void ApplyStartLever();
 
+	/**
+	 * -PlayTest: a scripted run through what a player does, using the same controls,
+	 * with no keyboard: walk towards the cab, take the driver's seat, set the reverser,
+	 * power away, brake to a stand, open the doors, ring the bell, stand up and walk.
+	 * Each step is logged, so a tram can be tested from the log alone.
+	 */
+	void RunPlayTest(float DeltaSeconds);
+	float PlayTestTime = 0.0f;
+	int32 PlayTestStep = 0;
+
 	UFUNCTION(Server, Reliable)
 	void ServerToggleSeat();
 
@@ -97,6 +107,9 @@ private:
 
 	TWeakObjectPtr<AOzRailTrainActor> Train;
 	bool bBoarded = false;
+
+	/** -LogPlayer: seconds until the next line of where the player is and what they stand on. */
+	float PlayerLogCountdown = 0.0f;
 
 	// The driver's controls, as this player has them.
 	float MasterController = -1.0f;
