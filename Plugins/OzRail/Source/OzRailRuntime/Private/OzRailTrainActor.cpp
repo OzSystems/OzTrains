@@ -8,6 +8,7 @@
 #include "Engine/StaticMesh.h"
 #include "StaticMeshResources.h"
 #include "Engine/World.h"
+#include "Misc/CommandLine.h"
 #include "GameFramework/Pawn.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
@@ -15,11 +16,15 @@
 #include "OzRailLog.h"
 #include "OzRailTrainSounds.h"
 #include "Track/RailGraph.h"
+#include "World/RailSimWorld.h"
 #include "OzRailWorldSubsystem.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
 {
+	// Axle to axle on a Flexity 2 bogie, metres.
+	constexpr double BogieWheelbaseMetres = 1.85;
+
 	// Placeholder body: a box the size of a 43 m low-floor tram. Metres.
 	constexpr double BodyWidth = 2.65;
 	constexpr double BodyHeight = 3.3;
@@ -273,6 +278,14 @@ void AOzRailTrainActor::Tick(float DeltaSeconds)
 			const FRailEdgeId EdgeBefore = DisplayState.Position.Edge;
 			DisplayState = Sim.GetVehicle(VehicleId).GetState();
 			VehicleState = FOzRailVehicleNetState::FromSim(DisplayState);
+
+			// Drawn where the sim will have it this instant, between its 60 Hz steps: at
+			// speed, holding still between steps and then hopping made curves judder.
+			const double Ahead = DisplayState.Speed * Sim.GetStepFraction() * FRailSimWorld::StepSeconds;
+			if (FMath::Abs(Ahead) > 1e-6)
+			{
+				Sim.GetGraph().Move(DisplayState.Position, DisplayState.Facing, Ahead);
+			}
 			if (DisplayState.Position.Edge != EdgeBefore)
 			{
 				UE_LOG(LogOzRail, Log, TEXT("%s now on edge %d"), *GetName(), DisplayState.Position.Edge);
@@ -362,15 +375,17 @@ void AOzRailTrainActor::PoseSections(const FRailGraph& Graph)
 	Poses.SetNum(Sections.Num());
 	Placed.Init(false, Sections.Num());
 
-	// Sections on a bogie follow the track there, along a 3 m chord through it.
+	// Sections on a bogie ride it: the bogie's two axles sit on the rails, a wheelbase apart,
+	// and the section turns with the line between them, pivoting at the bogie's centre (the
+	// midpoint of the axles, which on a curve sits just inside the rails' arc, as it does).
 	for (int32 Index = 0; Index < Sections.Num(); ++Index)
 	{
 		const FSection& Section = Sections[Index];
 		if (Section.bBogie)
 		{
-			const FVector At = TrackAt(Section.Bogie);
-			const FVector Along = TrackAt(Section.Bogie + 1.5) - TrackAt(Section.Bogie - 1.5);
-			Poses[Index] = Pose(Section.Bogie, OzRail::SimToUnreal(At), OzRail::SimDirectionToUnreal(Along.GetSafeNormal()));
+			const FVector Leading = TrackAt(Section.Bogie + 0.5 * BogieWheelbaseMetres);
+			const FVector Trailing = TrackAt(Section.Bogie - 0.5 * BogieWheelbaseMetres);
+			Poses[Index] = Pose(Section.Bogie, OzRail::SimToUnreal(0.5 * (Leading + Trailing)), OzRail::SimDirectionToUnreal((Leading - Trailing).GetSafeNormal()));
 			Placed[Index] = true;
 		}
 	}
@@ -394,6 +409,14 @@ void AOzRailTrainActor::PoseSections(const FRailGraph& Graph)
 		SectionPivots[Index]->SetWorldTransform(Placed[Index] ? Poses[Index] : GetActorTransform());
 		Furthest = FMath::Max(Furthest, FVector::Dist(SectionPivots[Index]->GetComponentLocation(), GetActorLocation()));
 	}
+	// For tuning: -LogCabMotion logs the leading section's heading every frame (to measure
+	// how smoothly it turns).
+	static const bool bLogCabMotion = FParse::Param(FCommandLine::Get(), TEXT("LogCabMotion"));
+	if (bLogCabMotion && SectionPivots.Num() > 0 && FMath::Abs(DisplayState.Speed) > 0.5)
+	{
+		UE_LOG(LogOzRail, Log, TEXT("CabMotion %.4f %.4f %.3f"), GetWorld()->GetTimeSeconds(), SectionPivots.Last()->GetComponentRotation().Yaw, DisplayState.Speed);
+	}
+
 	// Once: how far the sections sit from the straight vehicle where it starts (centimetres:
 	// small on straight track; metres would mean a section is posed the wrong way round).
 	if (!bLoggedSectionPose)

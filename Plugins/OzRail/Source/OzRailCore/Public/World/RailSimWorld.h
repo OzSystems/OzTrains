@@ -27,6 +27,13 @@ public:
 	int64 GetStepCount() const { return StepCount; }
 	double GetTimeSeconds() const { return static_cast<double>(StepCount) * StepSeconds; }
 
+	/**
+	 * How far into the next fixed step real time has got, 0 to 1. Drawing a vehicle
+	 * that far on (at its speed) keeps its motion smooth when frames and steps
+	 * don't line up; without it, it holds still for a frame and then hops.
+	 */
+	double GetStepFraction() const { return Accumulator / StepSeconds; }
+
 	FRailGraph& GetGraph() { return Graph; }
 	const FRailGraph& GetGraph() const { return Graph; }
 

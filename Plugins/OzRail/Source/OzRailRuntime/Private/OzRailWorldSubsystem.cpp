@@ -8,14 +8,30 @@ bool UOzRailWorldSubsystem::HasSimAuthority() const
 	return World != nullptr && World->GetNetMode() != NM_Client;
 }
 
+void UOzRailWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	PreActorTickHandle = FWorldDelegates::OnWorldPreActorTick.AddUObject(this, &UOzRailWorldSubsystem::OnPreActorTick);
+}
+
+void UOzRailWorldSubsystem::Deinitialize()
+{
+	FWorldDelegates::OnWorldPreActorTick.Remove(PreActorTickHandle);
+	Super::Deinitialize();
+}
+
+void UOzRailWorldSubsystem::OnPreActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds)
+{
+	if (World == GetWorld() && TickType != LEVELTICK_PauseTick && !World->IsPaused() && HasSimAuthority())
+	{
+		Sim.Advance(DeltaSeconds);
+	}
+}
+
 void UOzRailWorldSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
-
-	if (HasSimAuthority())
-	{
-		Sim.Advance(DeltaTime);
-	}
+	// The sim steps in OnPreActorTick.
 }
 
 TStatId UOzRailWorldSubsystem::GetStatId() const

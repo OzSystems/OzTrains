@@ -26,6 +26,8 @@ public:
 	/** True on the host and in single player: this machine steps the sim. */
 	bool HasSimAuthority() const;
 
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
 
@@ -33,5 +35,13 @@ protected:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 
 private:
+	/**
+	 * Steps the sim at the start of each frame, before any actor ticks, so trains drawn
+	 * this frame show where it is this frame. (A tickable subsystem ticks after the actors,
+	 * which left trains a frame behind, and their motion out of step with uneven frames.)
+	 */
+	void OnPreActorTick(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+
+	FDelegateHandle PreActorTickHandle;
 	FRailSimWorld Sim;
 };

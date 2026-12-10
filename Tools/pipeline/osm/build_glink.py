@@ -115,6 +115,7 @@ def main():
     heightmap = Heightmap.load(OUT)
     if heightmap is not None:
         densify(nodes, edges, 5.0)  # so the rails can follow the ground between points
+    ease_curves(nodes, edges)
     apply_heights(nodes, edges, heightmap)
     smooth_heights(nodes, edges)
 
@@ -169,7 +170,7 @@ def main():
           f"{len(edges)} edges, {length:.0f} m of track, {len(stops)} platforms -> {os.path.relpath(OUT, ROOT)}")
 
 
-def fillet(points, spacing=2.0, max_radius=3000.0, min_turn_degrees=0.2, keep=(), pinned=()):
+def fillet(points, spacing=0.5, max_radius=3000.0, min_turn_degrees=0.2, keep=(), pinned=()):
     """Rounds each corner of a polyline with a circular curve tangent to both of its sides.
 
     Each curve may use up to half of each neighbouring straight, so curves
@@ -210,7 +211,9 @@ def fillet(points, spacing=2.0, max_radius=3000.0, min_turn_degrees=0.2, keep=()
     if math.dist(pts[-1], out[-1]) > 1e-4:
         out.append(pts[-1])
     landed[len(pts) - 1] = len(out) - 1
-    out = [(round(x, 3), round(y, 3)) for x, y in out]
+    # Kept to a micrometre, not a millimetre: with curve points half a metre apart, millimetre
+    # rounding kinks the line by up to a fifth of a degree at each.
+    out = [(round(x, 6), round(y, 6)) for x, y in out]
     return out, {i: landed[i] for i in keep if i in landed}
 
 
@@ -377,7 +380,7 @@ def densify(nodes, edges, spacing):
             pieces = max(1, math.ceil(math.dist(a[:2], b[:2]) / spacing))
             for k in range(1, pieces):
                 t = k / pieces
-                out.append([round(a[0] + (b[0] - a[0]) * t, 3), round(a[1] + (b[1] - a[1]) * t, 3), 0.0])
+                out.append([round(a[0] + (b[0] - a[0]) * t, 6), round(a[1] + (b[1] - a[1]) * t, 6), 0.0])
             out.append(list(b))
         edge["points"] = [list(p) for p in out[:-1]]
 
@@ -411,6 +414,53 @@ def apply_heights(nodes, edges, heightmap, reach=8.0):
                 position = nodes[node_id]["position"]
                 position[2] = ground(position[0], position[1], direction_at(line, i))
                 node_set.add(node_id)
+
+
+def ease_curves(nodes, edges, sigma=4.0, hold=15.0):
+    """Eases each curve in and out, as transition curves do on real track.
+
+    The fillets go straight from a straight into a circular curve, so anything
+    running on them turns at once at full rate on entry and stops at once on
+    exit. Smoothing each line's plan along its length (a Gaussian sigma metres
+    wide, weighted by spacing, as the points are closer on curves) spreads
+    that change over a few metres; on a curve the line moves only centimetres.
+    Within hold metres of either end (points, crossings, buffer stops) the line
+    stays exactly where it was, easing back into it, so junctions keep their
+    geometry. Crossover lines are left alone.
+    """
+    for edge in edges:
+        if edge.get("service") == "crossover":
+            continue
+        line = [nodes[edge["start"]]["position"]] + edge["points"] + [nodes[edge["end"]]["position"]]
+        if len(line) < 5:
+            continue
+        distance = [0.0]
+        for a, b in zip(line, line[1:]):
+            distance.append(distance[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+        length = distance[-1]
+        if length < 2 * hold + 6 * sigma:
+            continue
+        # Each point stands for half the gaps either side of it.
+        spacing = [0.5 * ((distance[min(i + 1, len(line) - 1)] - distance[i]) + (distance[i] - distance[max(i - 1, 0)])) for i in range(len(line))]
+        eased = []
+        for i in range(len(line)):
+            total_x = total_y = weight = 0.0
+            for j in range(len(line)):
+                d = distance[j] - distance[i]
+                if abs(d) > 3 * sigma:
+                    continue
+                w = math.exp(-0.5 * (d / sigma) ** 2) * spacing[j]
+                total_x += w * line[j][0]
+                total_y += w * line[j][1]
+                weight += w
+            eased.append((total_x / weight, total_y / weight))
+        for i in range(1, len(line) - 1):
+            from_end = min(distance[i], length - distance[i])
+            keep = 0.5 * (1.0 + math.cos(math.pi * min(from_end / hold, 1.0)))  # 1 at the ends, 0 past hold
+            # Not rounded to the millimetre: with points half a metre apart that alone
+            # would kink the line by up to a fifth of a degree at each.
+            line[i][0] = round(keep * line[i][0] + (1.0 - keep) * eased[i][0], 6)
+            line[i][1] = round(keep * line[i][1] + (1.0 - keep) * eased[i][1], 6)
 
 
 def smooth_heights(nodes, edges, sigma=12.0, passes=3):
@@ -464,7 +514,7 @@ def smooth_heights(nodes, edges, sigma=12.0, passes=3):
         end_offset = ends[1] - heights[-1]
         for i in range(1, len(line) - 1):
             blend = lambda d: 0.5 * (1.0 + math.cos(math.pi * min(d / ease, 1.0)))
-            line[i][2] = round(heights[i] + start_offset * blend(distance[i]) + end_offset * blend(length - distance[i]), 3)
+            line[i][2] = round(heights[i] + start_offset * blend(distance[i]) + end_offset * blend(length - distance[i]), 5)
 
 
 def _maxspeed(text):
