@@ -89,6 +89,14 @@ public:
 	/** What a seated player rides on: the section the seat is in, for a vehicle that bends; else the actor itself. */
 	USceneComponent* GetSeatParent(int32 Seat) const;
 
+	/**
+	 * For testing: traces down every 2 cm along the aisle, cab to cab, as the sections are
+	 * posed now, and logs what is underfoot: which section, how far above or below its
+	 * floor, and any gap or step a player would fall through or trip on. -CheckAisle logs
+	 * it once where the train starts.
+	 */
+	void LogAisleFloor(const TCHAR* When) const;
+
 	/** Where a player joining the game is put, relative to this actor: in the saloon, behind the cab. */
 	FVector GetBoardingLocation() const;
 

@@ -76,6 +76,22 @@ private:
 	float PlayTestTime = 0.0f;
 	int32 PlayTestStep = 0;
 
+	/**
+	 * The play-test's last part: walk the length of the tram, to the back of the rear cab
+	 * and then to the back of the front cab, down the middle of whichever section is
+	 * underfoot. Where something stops the walk it logs what, then steps round it as a
+	 * player would. Returns true once both walks are done (or one is given up).
+	 */
+	bool WalkTheLength(float DeltaSeconds);
+	int32 WalkLeg = 0;
+	float WalkLegTime = 0.0f;
+	float WalkStalled = 0.0f;
+	float WalkStalledTotal = 0.0f;
+	double WalkBest = -1e9;
+	int32 WalkStops = 0;
+	double WalkAimY = 0.0;
+	TWeakObjectPtr<const UPrimitiveComponent> WalkFloor;
+
 	UFUNCTION(Server, Reliable)
 	void ServerToggleSeat();
 

@@ -423,6 +423,64 @@ void AOzRailTrainActor::PoseSections(const FRailGraph& Graph)
 	{
 		bLoggedSectionPose = true;
 		UE_LOG(LogOzRail, Log, TEXT("%s: sections posed on the track, furthest %.1f cm from the straight body"), *GetName(), Furthest);
+		if (FParse::Param(FCommandLine::Get(), TEXT("CheckAisle")))
+		{
+			LogAisleFloor(TEXT("where it starts"));
+		}
+	}
+}
+
+void AOzRailTrainActor::LogAisleFloor(const TCHAR* When) const
+{
+	if (Sections.Num() == 0)
+	{
+		return;
+	}
+	// The model's floor is 0.35 m above its base; in this actor's space, with the vehicle straight:
+	const double FloorZ = Body->GetRelativeTransform().TransformPosition(FVector(0.0, 0.0, 35.0)).Z;
+	const double Front = Sections.Last().Max - 2.0, Back = Sections[0].Min + 2.0;
+	FCollisionQueryParams Params(TEXT("AisleFloor"), false);
+	for (const double Y : { 0.0, -40.0, 40.0 })
+	{
+		// Runs of the same thing underfoot at the same height, front to back.
+		struct FRun { double From; double To; FString What; double Height; };
+		TArray<FRun> Runs;
+		for (double X = Front; X >= Back; X -= 0.02)
+		{
+			int32 Index = 0;
+			while (Index + 1 < Sections.Num() && X > Sections[Index].JointFront)
+			{
+				++Index;
+			}
+			const FTransform& Pose = SectionPivots[Index]->GetComponentTransform();
+			const FVector Start = Pose.TransformPosition(FVector(X * 100.0, Y, FloorZ + 100.0));
+			const FVector Stop = Pose.TransformPosition(FVector(X * 100.0, Y, FloorZ - 150.0));
+			FHitResult Hit;
+			FString What = TEXT("nothing");
+			double Height = 0.0;
+			if (GetWorld()->LineTraceSingleByChannel(Hit, Start, Stop, ECC_Pawn, Params))
+			{
+				const int32 Hitting = SectionMeshes.IndexOfByKey(Hit.GetComponent());
+				What = Hitting != INDEX_NONE ? FString::Printf(TEXT("section %d"), Hitting)
+					: FString::Printf(TEXT("%s.%s"), *GetNameSafe(Hit.GetActor()), *GetNameSafe(Hit.GetComponent()));
+				Height = (Pose.InverseTransformPosition(Hit.ImpactPoint).Z - FloorZ) / 100.0;
+			}
+			if (Runs.Num() > 0 && Runs.Last().What == What && FMath::Abs(Runs.Last().Height - Height) < 0.01)
+			{
+				Runs.Last().To = X;
+			}
+			else
+			{
+				Runs.Add({ X, X, What, Height });
+			}
+		}
+		FString Line;
+		for (const FRun& Run : Runs)
+		{
+			Line += FString::Printf(TEXT(" | %.2f..%.2f %s %+.2f"), Run.From, Run.To, *Run.What, Run.Height);
+		}
+		UE_LOG(LogOzRail, Log, TEXT("%s: aisle floor %s, %.1f m %s of the middle:%s"), *GetName(), When, FMath::Abs(Y) / 100.0,
+			Y < 0.0 ? TEXT("left") : TEXT("right"), *Line);
 	}
 }
 

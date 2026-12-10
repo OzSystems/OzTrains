@@ -34,6 +34,12 @@ give the model, its textures, or screenshots of it to AI tools.
    blender --background --disable-autoexec SourceArt/ThirdParty/GLinkTram/glink_tram.blend --python Tools/scripts/blender/export_glink_tram.py
    ```
 
+   It applies the model's modifiers (Mirror builds half its seats and the
+   gangway halves between the cars) and turns round the faces the model has
+   wound backwards: Blender draws both sides of a face, Unreal only the front,
+   so those seats, gangway walls and floor plates would otherwise be missing in
+   the game, and the floor holes to fall through.
+
 3. Close the editor, then from the project folder run:
 
    ```

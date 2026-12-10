@@ -365,24 +365,110 @@ void AOzTrainsCharacter::RunPlayTest(float DeltaSeconds)
 	else if (Step(5, 5.0f))
 	{
 		UE_LOG(LogOzRail, Log, TEXT("PlayTest: doors left %.2f open; standing up"), State.DoorsLeft);
+		Train->LogAisleFloor(TEXT("stopped after the drive"));
 		bDoorsOpenLeft = false;
 		SendControlsIfChanged();
 		ServerToggleSeat();
 		PlayTestStep = 6;
 		PlayTestTime = 0.0f;
 	}
-	else if (PlayTestStep == 6 && PlayTestTime >= 1.0f)
+	else if (PlayTestStep == 6 && PlayTestTime >= 1.0f && WalkTheLength(DeltaSeconds))
 	{
-		if (PlayTestTime < 4.0f)
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: done"));
+		PlayTestStep = 7;
+	}
+}
+
+bool AOzTrainsCharacter::WalkTheLength(float DeltaSeconds)
+{
+	// Where the player is along the tram as if it were straight, from the section they
+	// stand on: each section's pivot lines up with the train when the train is straight.
+	const UPrimitiveComponent* Floor = GetCharacterMovement()->CurrentFloor.HitResult.GetComponent();
+	const bool bOnSection = Floor != nullptr && Floor->GetOwner() == Train.Get() && Floor->GetAttachParent() != nullptr
+		&& Floor->GetAttachParent() != Train->GetRootComponent();
+	const USceneComponent* Frame = bOnSection ? Floor->GetAttachParent() : Train->GetRootComponent();
+	const FVector Straight = bOnSection
+		? Floor->GetRelativeTransform().TransformPosition(Floor->GetComponentTransform().InverseTransformPosition(GetActorLocation()))
+		: Train->GetActorTransform().InverseTransformPosition(GetActorLocation());
+
+	const double Way = WalkLeg == 0 ? -1.0 : 1.0;   // first to the rear cab, then to the front
+	const double End = 2035.0;                     // the cab partitions are 20.87 m out
+	WalkLegTime += DeltaSeconds;
+
+	if (Floor != WalkFloor.Get())
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: walk %s, at %.2f m: onto %s"), WalkLeg == 0 ? TEXT("back") : TEXT("forward"), Straight.X / 100.0,
+			Floor ? *Floor->GetName() : TEXT("nothing (falling)"));
+		WalkFloor = Floor;
+	}
+
+	const bool bArrived = Way * Straight.X >= End;
+	if (bArrived || WalkStalledTotal > 10.0f || WalkLegTime > 90.0f)
+	{
+		UE_LOG(LogOzRail, Log, TEXT("PlayTest: walk %s %s at %.2f m after %.0f s, %d stops"),
+			WalkLeg == 0 ? TEXT("to the rear cab") : TEXT("to the front cab"), bArrived ? TEXT("ARRIVED") : TEXT("GAVE UP"),
+			Straight.X / 100.0, WalkLegTime, WalkStops);
+		++WalkLeg;
+		WalkLegTime = WalkStalled = WalkStalledTotal = 0.0f;
+		WalkBest = -1e9;
+		WalkStops = 0;
+		WalkAimY = 0.0;
+		return WalkLeg >= 2;
+	}
+
+	// Stopped: say what is in the way, then try going round it on one side, then the other.
+	if (Way * Straight.X > WalkBest + 5.0)
+	{
+		WalkBest = Way * Straight.X;
+		WalkStalled = 0.0f;
+	}
+	else
+	{
+		WalkStalled += DeltaSeconds;
+	}
+	if (WalkStalled > 0.6f)
+	{
+		WalkStalledTotal += DeltaSeconds;   // only time actually stuck, not between steps
+		if (WalkAimY == 0.0)
 		{
-			AddMovementInput(-Train->GetActorForwardVector(), 1.0f);
+			++WalkStops;
+			const UCapsuleComponent* Capsule = GetCapsuleComponent();
+			FCollisionQueryParams Params(TEXT("PlayTestWalk"), false, this);
+			FHitResult Hit;
+			const FVector Ahead = Frame->GetForwardVector() * Way * 40.0;
+			if (GetWorld()->SweepSingleByChannel(Hit, GetActorLocation(), GetActorLocation() + Ahead, FQuat::Identity, ECC_Pawn,
+				FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight()), Params))
+			{
+				const UPrimitiveComponent* Blocker = Hit.GetComponent();
+				const FVector At = Blocker && Blocker->GetOwner() == Train.Get()
+					? Blocker->GetRelativeTransform().TransformPosition(Blocker->GetComponentTransform().InverseTransformPosition(Hit.ImpactPoint))
+					: Hit.ImpactPoint;
+				UE_LOG(LogOzRail, Warning, TEXT("PlayTest: walk stopped at (%.2f, %.2f) m by %s.%s at (%.2f, %.2f, %.2f) m, %.2f m above the feet"),
+					Straight.X / 100.0, Straight.Y / 100.0, *GetNameSafe(Hit.GetActor()), *GetNameSafe(Blocker),
+					At.X / 100.0, At.Y / 100.0, At.Z / 100.0,
+					(Hit.ImpactPoint.Z - (GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight())) / 100.0);
+			}
+			else
+			{
+				UE_LOG(LogOzRail, Warning, TEXT("PlayTest: walk stopped at (%.2f, %.2f) m with nothing ahead"), Straight.X / 100.0, Straight.Y / 100.0);
+			}
+			WalkAimY = 45.0;
 		}
-		else
+		else if (WalkStalled > 2.0f)
 		{
-			UE_LOG(LogOzRail, Log, TEXT("PlayTest: stood up and walked back to %s, %s; done"), *Where(), *GetCharacterMovement()->GetMovementName());
-			PlayTestStep = 7;
+			WalkAimY = WalkAimY > 0.0 ? -45.0 : 45.0;
+			WalkStalled = 0.6f;
 		}
 	}
+	else if (WalkStalled == 0.0f && WalkAimY != 0.0 && FMath::Abs(Straight.Y - WalkAimY) < 10.0)
+	{
+		WalkAimY = 0.0;   // round it: back to the middle
+	}
+
+	// Down the section underfoot, steering towards the aim across it.
+	const double Steer = FMath::Clamp((WalkAimY - Straight.Y) / 40.0, -0.8, 0.8);
+	AddMovementInput((Frame->GetForwardVector() * Way + Frame->GetRightVector() * Steer).GetSafeNormal(), 1.0f);
+	return false;
 }
 
 void AOzTrainsCharacter::ApplyStartLever()

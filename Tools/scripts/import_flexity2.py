@@ -761,8 +761,13 @@ def walkable(mesh):
 
     And no Nanite: a tram is a few tens of thousands of vertices, and cooked for a
     packaged game the Nanite build came out with NaN in its bounds, which got the
-    whole tram culled (invisible) there."""
-    mesh.get_editor_property("body_setup").set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+    whole tram culled (invisible) there.
+
+    Double-sided, too: a face wound backwards in the model would otherwise be a hole
+    to walk through (the exporter turns such faces round; this is the safety net)."""
+    body_setup = mesh.get_editor_property("body_setup")
+    body_setup.set_editor_property("collision_trace_flag", unreal.CollisionTraceFlag.CTF_USE_COMPLEX_AS_SIMPLE)
+    body_setup.set_editor_property("double_sided_geometry", True)
     nanite = mesh.get_editor_property("nanite_settings")
     nanite.enabled = False
     mesh.set_editor_property("nanite_settings", nanite)
